@@ -7,6 +7,20 @@ import {
   MercadoLivreOAuthError,
   refreshAccessToken,
 } from "@/lib/integrations/mercadolivre/oauth";
+import {
+  getShopeeConfig,
+  refreshShopeeAccessToken,
+  ShopeeApiError,
+  type ShopeeConfig,
+} from "@/lib/integrations/shopee/oauth";
+import { isMissingColumnError } from "@/lib/mercadolivre/tenant-scope";
+import {
+  buildCanonicalStoreKey,
+  matchesStoreFilter,
+  parseCanonicalStoreKey,
+} from "@/lib/stores/store-scope";
+
+export { buildCanonicalStoreKey, matchesStoreFilter, parseCanonicalStoreKey };
 
 export type MarketplacePlatform = "mercadolivre" | "shopee";
 
@@ -19,18 +33,25 @@ export interface IntegrationScope {
 export interface MarketplaceAccountInfo {
   id: string;
   platform: MarketplacePlatform;
+  store_key: string;
   account_name: string;
   seller_id: string;
   is_active: boolean;
   connected_at: string;
   token_expires_at?: string | null;
+  default_tax_pct: number | null;
+  default_seller_id: string | null;
   metadata?: Record<string, any>;
   status: "online" | "expired" | "reauth_required";
 }
 
 const TABLE = "marketplace_integrations";
-const PUBLIC_COLUMNS = "id, platform, account_name, seller_id, is_active, status, created_at, token_expires_at, metadata";
-const TOKEN_COLUMNS = "id, platform, seller_id, access_token, refresh_token, token_expires_at, status";
+const PUBLIC_COLUMNS_EXTENDED =
+  "id, platform, account_name, seller_id, is_active, status, created_at, token_expires_at, default_tax_pct, default_seller_id, metadata";
+const PUBLIC_COLUMNS_LEGACY =
+  "id, platform, account_name, seller_id, is_active, status, created_at, token_expires_at, metadata";
+const TOKEN_COLUMNS =
+  "id, platform, seller_id, access_token, refresh_token, token_expires_at, status, metadata";
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
 const REFRESH_LOCK_MS = 30 * 1000;
 
@@ -42,6 +63,7 @@ interface TokenRow {
   refresh_token: string | null;
   token_expires_at: string | null;
   status: string;
+  metadata?: Record<string, any> | null;
 }
 
 function applyScope<T extends { eq: Function; is: Function }>(query: T, scope: IntegrationScope): T {
@@ -56,9 +78,56 @@ async function resolveScope(scope?: IntegrationScope): Promise<IntegrationScope 
   return ctx ? { userId: ctx.userId, organizationId: ctx.organizationId } : null;
 }
 
-/** Validates an access token against /users/me and returns seller data. */
 export async function validateMercadoLivreToken(accessToken: string) {
   return fetchMercadoLivreUser(accessToken.trim());
+}
+
+function sanitizePublicMetadata(meta?: Record<string, any> | null): Record<string, any> {
+  if (!meta || typeof meta !== "object") return {};
+  const clone = { ...meta };
+  delete clone.encrypted_partner_key;
+  return clone;
+}
+
+function toAccountInfo(item: any): MarketplaceAccountInfo {
+  const meta = item.metadata && typeof item.metadata === "object" ? item.metadata : {};
+  const expired = item.token_expires_at ? Date.parse(item.token_expires_at) < Date.now() : false;
+  const hasAutoRefresh =
+    item.platform === "mercadolivre" ||
+    Boolean(meta.oauth_v2 || getShopeeConfig() || meta.encrypted_partner_key);
+
+  const rawTax =
+    item.default_tax_pct !== undefined && item.default_tax_pct !== null
+      ? Number(item.default_tax_pct)
+      : meta.default_tax_pct !== undefined && meta.default_tax_pct !== null
+      ? Number(meta.default_tax_pct)
+      : null;
+
+  const rawSeller =
+    item.default_seller_id ||
+    (typeof meta.default_seller_id === "string" && meta.default_seller_id.trim()
+      ? meta.default_seller_id.trim()
+      : null);
+
+  return {
+    id: String(item.id),
+    platform: item.platform,
+    store_key: buildCanonicalStoreKey(item.platform, item.seller_id),
+    account_name: String(item.account_name),
+    seller_id: String(item.seller_id),
+    is_active: Boolean(item.is_active),
+    connected_at: String(item.created_at),
+    token_expires_at: item.token_expires_at ?? null,
+    default_tax_pct: rawTax !== null && Number.isFinite(rawTax) ? rawTax : null,
+    default_seller_id: rawSeller,
+    metadata: sanitizePublicMetadata(meta),
+    status:
+      item.status === "reauth_required"
+        ? "reauth_required"
+        : expired && !hasAutoRefresh
+        ? "expired"
+        : "online",
+  };
 }
 
 /** Creates or updates a marketplace account. Tokens are always encrypted at rest. */
@@ -72,23 +141,57 @@ export async function saveMarketplaceIntegration(
     refresh_token?: string;
     token_expires_at?: string;
     scopes?: string;
+    default_tax_pct?: number | null;
+    default_seller_id?: string | null;
     metadata?: Record<string, any>;
   }
 ) {
   const admin = createSupabaseAdminClient();
   const now = new Date().toISOString();
 
-  const record = {
+  const { data: existing } = await applyScope(
+    admin
+      .from(TABLE)
+      .select("id, account_name, metadata")
+      .eq("platform", params.platform)
+      .eq("seller_id", params.seller_id),
+    scope
+  ).maybeSingle();
+
+  const prevMeta =
+    existing?.metadata && typeof existing.metadata === "object"
+      ? (existing.metadata as Record<string, any>)
+      : {};
+
+  // Preserva apelido amigável já personalizado pelo usuário em reconexões OAuth
+  const resolvedAccountName =
+    existing?.account_name && prevMeta.custom_name_locked
+      ? String(existing.account_name)
+      : params.account_name;
+
+  const mergedMetadata: Record<string, any> = {
+    ...prevMeta,
+    ...(params.metadata ?? {}),
+  };
+
+  if (params.default_tax_pct !== undefined) {
+    mergedMetadata.default_tax_pct = params.default_tax_pct;
+  }
+  if (params.default_seller_id !== undefined) {
+    mergedMetadata.default_seller_id = params.default_seller_id;
+  }
+
+  const baseRecord: Record<string, unknown> = {
     user_id: scope.userId,
     organization_id: scope.organizationId,
     platform: params.platform,
-    account_name: params.account_name,
+    account_name: resolvedAccountName,
     seller_id: params.seller_id,
     access_token: encryptSecret(params.access_token),
     refresh_token: params.refresh_token ? encryptSecret(params.refresh_token) : null,
     token_expires_at: params.token_expires_at ?? null,
     scopes: params.scopes ?? null,
-    metadata: params.metadata ?? {},
+    metadata: mergedMetadata,
     is_active: true,
     status: "active",
     last_error: null,
@@ -97,56 +200,206 @@ export async function saveMarketplaceIntegration(
     updated_at: now,
   };
 
-  const { data: existing } = await applyScope(
-    admin.from(TABLE).select("id").eq("platform", params.platform).eq("seller_id", params.seller_id),
-    scope
-  ).maybeSingle();
+  const extendedRecord: Record<string, unknown> = {
+    ...baseRecord,
+    ...(params.default_tax_pct !== undefined ? { default_tax_pct: params.default_tax_pct } : {}),
+    ...(params.default_seller_id !== undefined
+      ? { default_seller_id: params.default_seller_id }
+      : {}),
+  };
 
-  const { data, error } = existing
-    ? await admin.from(TABLE).update(record).eq("id", existing.id).select(PUBLIC_COLUMNS).single()
-    : await admin.from(TABLE).insert(record).select(PUBLIC_COLUMNS).single();
+  let res: { data: any; error: any } = existing
+    ? await admin
+        .from(TABLE)
+        .update(extendedRecord)
+        .eq("id", existing.id)
+        .select(PUBLIC_COLUMNS_EXTENDED)
+        .single()
+    : await admin.from(TABLE).insert(extendedRecord).select(PUBLIC_COLUMNS_EXTENDED).single();
 
-  if (error || !data) {
-    console.error("[Integrations] Falha ao salvar integração:", error?.message);
+  if (res.error && isMissingColumnError(res.error)) {
+    res = existing
+      ? await admin
+          .from(TABLE)
+          .update(baseRecord)
+          .eq("id", existing.id)
+          .select(PUBLIC_COLUMNS_LEGACY)
+          .single()
+      : await admin.from(TABLE).insert(baseRecord).select(PUBLIC_COLUMNS_LEGACY).single();
+  }
+
+  if (res.error || !res.data) {
+    console.error("[Integrations] Falha ao salvar integração:", res.error?.message);
     throw new Error("Não foi possível salvar a conta conectada. Verifique se a migration foi aplicada.");
   }
 
-  return toAccountInfo(data);
-}
-
-function toAccountInfo(item: any): MarketplaceAccountInfo {
-  const expired = item.token_expires_at ? Date.parse(item.token_expires_at) < Date.now() : false;
-  return {
-    id: item.id,
-    platform: item.platform,
-    account_name: item.account_name,
-    seller_id: item.seller_id,
-    is_active: item.is_active,
-    connected_at: item.created_at,
-    token_expires_at: item.token_expires_at,
-    metadata: item.metadata,
-    // Expired access tokens are refreshed transparently; only a dead refresh token needs user action.
-    status: item.status === "reauth_required" ? "reauth_required" : expired && item.platform !== "mercadolivre" ? "expired" : "online",
-  };
-}
-
-/** Lists accounts of the tenant without ever returning tokens. */
-export async function getMarketplaceIntegrations(scope: IntegrationScope): Promise<MarketplaceAccountInfo[]> {
-  const { data, error } = await applyScope(
-    createSupabaseAdminClient().from(TABLE).select(PUBLIC_COLUMNS).or("is_active.eq.true,status.eq.reauth_required"),
-    scope
-  ).order("created_at", { ascending: true });
-
-  if (error) {
-    console.error("[Integrations] Falha ao listar integrações:", error.message);
-    return [];
-  }
-  return (data ?? []).map(toAccountInfo);
+  return toAccountInfo(res.data);
 }
 
 /**
- * Returns a valid access token for internal ERP use. Mercado Livre tokens (6h) are refreshed
- * automatically a few minutes before expiry, exactly like Bling/Tiny do.
+ * Atualiza apelido amigável da loja, alíquota de imposto padrão (%) e vendedor/sócio padrão de repasse,
+ * propagando o novo nome da loja de forma segura para anúncios e pedidos vinculados àquele `seller_id`.
+ */
+export async function updateMarketplaceAccountSettings(
+  scope: IntegrationScope,
+  params: {
+    integrationId: string;
+    accountName?: string;
+    defaultTaxPct?: number | null;
+    defaultSellerId?: string | null;
+  }
+): Promise<MarketplaceAccountInfo> {
+  const admin = createSupabaseAdminClient();
+  const { data: current, error: findErr } = await applyScope(
+    admin.from(TABLE).select("id, platform, seller_id, account_name, metadata").eq("id", params.integrationId),
+    scope
+  ).maybeSingle();
+
+  if (findErr || !current) {
+    throw new Error("Loja não encontrada ou sem permissão.");
+  }
+
+  const prevMeta =
+    current.metadata && typeof current.metadata === "object"
+      ? (current.metadata as Record<string, any>)
+      : {};
+
+  const nextAccountName =
+    params.accountName && params.accountName.trim().length > 0
+      ? params.accountName.trim()
+      : String(current.account_name);
+
+  const nextMeta: Record<string, any> = {
+    ...prevMeta,
+    ...(params.accountName && params.accountName.trim() !== current.account_name
+      ? { custom_name_locked: true }
+      : {}),
+    ...(params.defaultTaxPct !== undefined ? { default_tax_pct: params.defaultTaxPct } : {}),
+    ...(params.defaultSellerId !== undefined ? { default_seller_id: params.defaultSellerId } : {}),
+  };
+
+  const nowIso = new Date().toISOString();
+  const basePatch: Record<string, unknown> = {
+    account_name: nextAccountName,
+    metadata: nextMeta,
+    updated_at: nowIso,
+  };
+
+  const extendedPatch: Record<string, unknown> = {
+    ...basePatch,
+    ...(params.defaultTaxPct !== undefined ? { default_tax_pct: params.defaultTaxPct } : {}),
+    ...(params.defaultSellerId !== undefined ? { default_seller_id: params.defaultSellerId } : {}),
+  };
+
+  let upd: { data: any; error: any } = await admin
+    .from(TABLE)
+    .update(extendedPatch)
+    .eq("id", current.id)
+    .select(PUBLIC_COLUMNS_EXTENDED)
+    .single();
+
+  if (upd.error && isMissingColumnError(upd.error)) {
+    upd = await admin
+      .from(TABLE)
+      .update(basePatch)
+      .eq("id", current.id)
+      .select(PUBLIC_COLUMNS_LEGACY)
+      .single();
+  }
+
+  if (upd.error || !upd.data) {
+    throw new Error(upd.error?.message || "Falha ao atualizar configurações da loja.");
+  }
+
+  // Propaga o apelido amigável atualizado nas tabelas espelho sem alterar nenhum valor financeiro
+  if (nextAccountName !== current.account_name) {
+    const sellerIdStr = String(current.seller_id);
+    if (current.platform === "mercadolivre") {
+      await applyScope(
+        admin.from("ml_sales_orders").update({ store_name: nextAccountName }).eq("ml_seller_id", sellerIdStr),
+        scope
+      );
+    } else if (current.platform === "shopee") {
+      await applyScope(
+        admin.from("shopee_sales_orders").update({ store_name: nextAccountName }).eq("shop_id", sellerIdStr),
+        scope
+      ).then(
+        () => null,
+        () => null
+      );
+    }
+
+    await admin
+      .from("my_listings")
+      .update({ store_name: nextAccountName })
+      .eq("user_id", scope.userId)
+      .eq("platform", current.platform)
+      .eq("seller_id", sellerIdStr)
+      .then(
+        () => null,
+        () => null
+      );
+  }
+
+  return toAccountInfo(upd.data);
+}
+
+/** Lists accounts of the tenant without ever returning tokens. */
+export async function getMarketplaceIntegrations(
+  scope: IntegrationScope
+): Promise<MarketplaceAccountInfo[]> {
+  const admin = createSupabaseAdminClient();
+
+  let res: { data: any; error: any } = await applyScope(
+    admin
+      .from(TABLE)
+      .select(PUBLIC_COLUMNS_EXTENDED)
+      .or("is_active.eq.true,status.eq.reauth_required"),
+    scope
+  ).order("created_at", { ascending: true });
+
+  if (res.error && isMissingColumnError(res.error)) {
+    res = await applyScope(
+      admin
+        .from(TABLE)
+        .select(PUBLIC_COLUMNS_LEGACY)
+        .or("is_active.eq.true,status.eq.reauth_required"),
+      scope
+    ).order("created_at", { ascending: true });
+  }
+
+  if (res.error) {
+    console.error("[Integrations] Falha ao listar integrações:", res.error.message);
+    return [];
+  }
+  return (res.data ?? []).map(toAccountInfo);
+}
+
+export function resolveAccountShopeeConfig(metadata?: Record<string, any> | null): ShopeeConfig | null {
+  const envCfg = getShopeeConfig();
+  if (envCfg) return envCfg;
+
+  const rawPartnerId = metadata?.partner_id ? Number(metadata.partner_id) : NaN;
+  const encKey = typeof metadata?.encrypted_partner_key === "string" ? metadata.encrypted_partner_key : "";
+  if (!Number.isFinite(rawPartnerId) || rawPartnerId <= 0 || !encKey) return null;
+
+  try {
+    const partnerKey = decryptSecret(encKey);
+    const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/$/, "");
+    return {
+      partnerId: rawPartnerId,
+      partnerKey,
+      redirectUri: `${appUrl}/api/integrations/shopee/callback`,
+      apiBase: "https://partner.shopeemobile.com",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns a valid access token for internal ERP use. Mercado Livre tokens (6h) and Shopee OAuth V2
+ * tokens (4h) are refreshed automatically a few minutes before expiry, exactly like Bling/Tiny do.
  */
 export async function getActiveMarketplaceToken(
   platform: MarketplacePlatform,
@@ -171,20 +424,28 @@ export async function getActiveMarketplaceToken(
   if (!data) return null;
 
   const row = data as TokenRow;
-  if (platform !== "mercadolivre") return decryptSecret(row.access_token);
-
   const expiresAt = row.token_expires_at ? Date.parse(row.token_expires_at) : 0;
-  if (expiresAt - Date.now() > REFRESH_MARGIN_MS) return decryptSecret(row.access_token);
 
-  return refreshMercadoLivreIntegration(row.id);
+  if (platform === "mercadolivre") {
+    if (expiresAt - Date.now() > REFRESH_MARGIN_MS) return decryptSecret(row.access_token);
+    return refreshMercadoLivreIntegration(row.id);
+  }
+
+  if (platform === "shopee") {
+    if (!row.token_expires_at || expiresAt - Date.now() > REFRESH_MARGIN_MS) {
+      return decryptSecret(row.access_token);
+    }
+    if (row.refresh_token) {
+      return refreshShopeeIntegration(row.id);
+    }
+    return decryptSecret(row.access_token);
+  }
+
+  return decryptSecret(row.access_token);
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/**
- * Refreshes a Mercado Livre account with a DB lock: refresh tokens are single-use,
- * so two concurrent serverless invocations must never refresh the same account.
- */
 export async function refreshMercadoLivreIntegration(integrationId: string): Promise<string | null> {
   const config = getMercadoLivreConfig();
   if (!config) throw new Error("Integração Mercado Livre não configurada no servidor (ML_CLIENT_ID / ML_CLIENT_SECRET).");
@@ -202,8 +463,6 @@ export async function refreshMercadoLivreIntegration(integrationId: string): Pro
     .maybeSingle();
 
   if (!locked) {
-    // Outra instância serverless está renovando o refresh_token single-use:
-    // aguarda em polling curto (até ~6s) até o lock liberar ou o novo token ser gravado.
     for (let attempt = 0; attempt < 8; attempt++) {
       await sleep(750);
       const { data: row } = await admin
@@ -253,10 +512,60 @@ export async function refreshMercadoLivreIntegration(integrationId: string): Pro
     return tokens.access_token;
   } catch (err) {
     const isPermanent =
-      err instanceof MercadoLivreOAuthError && (err.code === "invalid_grant" || err.status === 400 || err.status === 401);
+      err instanceof MercadoLivreOAuthError &&
+      (err.code === "invalid_grant" || err.status === 400 || err.status === 401);
     const message = err instanceof Error ? err.message : "Erro desconhecido";
     console.error(`[Integrations] Falha ao renovar token ML (${integrationId}):`, message);
 
+    if (isPermanent) {
+      await markReauthRequired(integrationId, message);
+    } else {
+      await admin.from(TABLE).update({ refresh_lock_until: null, last_error: message }).eq("id", integrationId);
+    }
+    return null;
+  }
+}
+
+export async function refreshShopeeIntegration(integrationId: string): Promise<string | null> {
+  const admin = createSupabaseAdminClient();
+  const nowIso = new Date().toISOString();
+
+  const { data: locked } = await admin
+    .from(TABLE)
+    .update({ refresh_lock_until: new Date(Date.now() + REFRESH_LOCK_MS).toISOString() })
+    .eq("id", integrationId)
+    .eq("status", "active")
+    .or(`refresh_lock_until.is.null,refresh_lock_until.lt."${nowIso}"`)
+    .select(TOKEN_COLUMNS)
+    .maybeSingle();
+
+  if (!locked) return null;
+  const row = locked as TokenRow;
+  const config = resolveAccountShopeeConfig(row.metadata);
+  if (!config || !row.refresh_token) {
+    await admin.from(TABLE).update({ refresh_lock_until: null }).eq("id", integrationId);
+    return row.access_token ? decryptSecret(row.access_token) : null;
+  }
+
+  try {
+    const tokens = await refreshShopeeAccessToken(config, decryptSecret(row.refresh_token), row.seller_id);
+    const now = new Date();
+    await admin
+      .from(TABLE)
+      .update({
+        access_token: encryptSecret(tokens.access_token),
+        refresh_token: encryptSecret(tokens.refresh_token),
+        token_expires_at: new Date(now.getTime() + tokens.expire_in * 1000).toISOString(),
+        last_refreshed_at: now.toISOString(),
+        refresh_lock_until: null,
+        last_error: null,
+        updated_at: now.toISOString(),
+      })
+      .eq("id", integrationId);
+    return tokens.access_token;
+  } catch (err) {
+    const isPermanent = err instanceof ShopeeApiError && (err.status === 401 || err.status === 403);
+    const message = err instanceof Error ? err.message : "Erro ao renovar token Shopee";
     if (isPermanent) {
       await markReauthRequired(integrationId, message);
     } else {
@@ -277,21 +586,25 @@ export async function markReauthRequired(integrationId: string, reason: string) 
 export async function refreshExpiringMercadoLivreTokens(withinMs = 60 * 60 * 1000) {
   const { data } = await createSupabaseAdminClient()
     .from(TABLE)
-    .select("id")
-    .eq("platform", "mercadolivre")
+    .select("id, platform")
+    .in("platform", ["mercadolivre", "shopee"])
     .eq("is_active", true)
     .eq("status", "active")
     .lt("token_expires_at", new Date(Date.now() + withinMs).toISOString());
 
   let refreshed = 0;
   let failed = 0;
-  for (const { id } of data ?? []) {
-    (await refreshMercadoLivreIntegration(id)) ? refreshed++ : failed++;
+  for (const row of data ?? []) {
+    const ok =
+      row.platform === "shopee"
+        ? await refreshShopeeIntegration(row.id)
+        : await refreshMercadoLivreIntegration(row.id);
+    ok ? refreshed++ : failed++;
   }
   return { total: data?.length ?? 0, refreshed, failed };
 }
 
-/** Removes the account and its tokens. Users can also revoke the app at Mercado Livre > Segurança > Aplicativos. */
+/** Removes the account and its tokens. */
 export async function disconnectMarketplaceAccount(
   scope: IntegrationScope,
   params: { platform: MarketplacePlatform; integrationId?: string; sellerId?: string }

@@ -43,6 +43,29 @@ export function LinkListingModal({
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ownListings, setOwnListings] = useState<
+    Array<{
+      external_id: string;
+      title: string;
+      platform: "mercadolivre" | "shopee";
+      store_name: string;
+      store_key: string | null;
+      product_sku: string | null;
+    }>
+  >([]);
+  const [listingStoreFilter, setListingStoreFilter] = useState<string>("all");
+
+  useEffect(() => {
+    if (!open || initialListing || existingLink) return;
+    fetch("/api/my-listings?platform=all&limit=1000", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (Array.isArray(json?.items)) {
+          setOwnListings(json.items);
+        }
+      })
+      .catch(() => null);
+  }, [open, initialListing, existingLink]);
 
   useEffect(() => {
     if (!open) return;
@@ -173,6 +196,56 @@ export function LinkListingModal({
           {error && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
               {error}
+            </div>
+          )}
+
+          {!initialListing && !existingLink && ownListings.length > 0 && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800">
+                  Selecionar Anúncio já Sincronizado por Loja (Opcional)
+                </span>
+                <select
+                  value={listingStoreFilter}
+                  onChange={(e) => setListingStoreFilter(e.target.value)}
+                  className="px-2 py-1 text-xs border border-slate-300 rounded bg-white font-semibold text-slate-700"
+                >
+                  <option value="all">Todas as Lojas</option>
+                  {Array.from(
+                    new Map(
+                      ownListings
+                        .filter((l) => l.store_key)
+                        .map((l) => [l.store_key!, `${l.platform === "shopee" ? "Shopee" : "ML"} • ${l.store_name}`])
+                    ).entries()
+                  ).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <select
+                value=""
+                onChange={(e) => {
+                  const chosen = ownListings.find((l) => l.external_id === e.target.value);
+                  if (chosen) {
+                    setPlatform(chosen.platform);
+                    setExternalListingId(chosen.external_id);
+                    setListingTitle(chosen.title);
+                    if (chosen.product_sku) setListingSku(chosen.product_sku);
+                  }
+                }}
+                className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white text-slate-800"
+              >
+                <option value="">Escolher anúncio da lista...</option>
+                {ownListings
+                  .filter((l) => listingStoreFilter === "all" || l.store_key === listingStoreFilter)
+                  .map((l) => (
+                    <option key={`${l.platform}:${l.external_id}`} value={l.external_id}>
+                      [{l.platform === "shopee" ? "Shopee" : "ML"} • {l.store_name}] {l.external_id} — {l.title}
+                    </option>
+                  ))}
+              </select>
             </div>
           )}
 

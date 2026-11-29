@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { EXTENSION_VERSION, EXTENSION_UPDATED_AT } from "@/lib/extension/version";
+import { ShopeeImportModal } from "@/components/shopee/ShopeeImportModal";
 import {
   Key,
   Globe,
@@ -14,7 +15,6 @@ import {
   ShoppingBag,
   Sliders,
   Database,
-  ExternalLink,
   ShieldCheck,
   AlertTriangle,
   Save,
@@ -27,31 +27,52 @@ import {
   AlertCircle,
   Download,
   Clock,
+  Pencil,
+  FileSpreadsheet,
+  Plus,
 } from "lucide-react";
 
-interface MlAccount {
+interface ConnectedStoreAccount {
   id: string;
+  platform: "mercadolivre" | "shopee";
+  store_key?: string;
   account_name: string;
   seller_id: string;
   status: "online" | "expired" | "reauth_required";
-  metadata?: { reputation?: string; email?: string };
+  default_tax_pct?: number | null;
+  default_seller_id?: string | null;
+  metadata?: { reputation?: string; email?: string; integrated_via?: string };
 }
 
-const ML_OAUTH_ERRORS: Record<string, string> = {
-  ml_nao_configurado: "A integração com o Mercado Livre ainda não foi configurada no servidor (ML_CLIENT_ID / ML_CLIENT_SECRET / ML_REDIRECT_URI).",
-  autorizacao_negada: "Você cancelou ou negou a autorização no Mercado Livre.",
-  callback_invalido: "Retorno inválido do Mercado Livre. Tente novamente.",
+interface SellerOption {
+  id: string;
+  name: string;
+  active: boolean;
+}
+
+const OAUTH_ERRORS: Record<string, string> = {
+  ml_nao_configurado:
+    "A integração com o Mercado Livre ainda não foi configurada no servidor (ML_CLIENT_ID / ML_CLIENT_SECRET / ML_REDIRECT_URI).",
+  shopee_nao_configurada:
+    "As chaves SHOPEE_PARTNER_ID e SHOPEE_PARTNER_KEY não estão configuradas no servidor. Cadastre sua loja Shopee manualmente abaixo ou preencha as chaves no .env.",
+  autorizacao_negada: "Você cancelou ou negou a autorização no marketplace.",
+  callback_invalido: "Retorno inválido do marketplace. Tente novamente.",
   sessao_oauth_expirada: "A solicitação de conexão expirou (10 min). Clique em Conectar novamente.",
   state_invalido: "Falha na verificação de segurança (state). Tente novamente.",
   sessao_divergente: "Sua sessão do ERP mudou durante a autorização. Faça login e tente novamente.",
   conta_divergente: "A conta retornada pelo Mercado Livre não confere. Tente novamente.",
   codigo_expirado: "O código de autorização expirou ou já foi usado. Tente novamente.",
-  falha_token: "O Mercado Livre recusou a troca do código. Verifique Client ID, Secret, Redirect URI e PKCE no DevCenter.",
+  falha_token:
+    "O Mercado Livre recusou a troca do código. Verifique Client ID, Secret, Redirect URI e PKCE no DevCenter.",
+  falha_token_shopee:
+    "A Shopee recusou a troca do código OAuth. Verifique Partner ID, Partner Key e Redirect URI.",
   sem_permissao: "Apenas administradores podem conectar contas de marketplace.",
 };
 
 export function ConfiguracoesDashboard() {
-  const [activeTab, setActiveTab] = useState<"api" | "marketplaces" | "reprice" | "database">("marketplaces");
+  const [activeTab, setActiveTab] = useState<"api" | "marketplaces" | "reprice" | "database">(
+    "marketplaces"
+  );
 
   // Estados de API & Extensão
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -67,45 +88,75 @@ export function ConfiguracoesDashboard() {
   const [apiToken, setApiToken] = useState(
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYXV0aGVudGljYXRlZCIsInVzZXJfaWQiOiJkZW1vLW1hc3Rlci11c2VyIiwiZXhwIjoyMTA1NzQ0OTI4fQ.crm-erp-token-demo"
   );
-  const [testResult, setTestResult] = useState<{ status: "idle" | "testing" | "success" | "error"; message?: string }>({
-    status: "idle",
-  });
+  const [testResult, setTestResult] = useState<{
+    status: "idle" | "testing" | "success" | "error";
+    message?: string;
+  }>({ status: "idle" });
 
-  // Contas do Mercado Livre (OAuth oficial, multi-conta por empresa - padrão Bling / Tiny)
-  const [mlAccounts, setMlAccounts] = useState<MlAccount[]>([]);
+  // Contas Mercado Livre & Shopee (Multi-Loja real - Padrão Tiny / Bling)
+  const [mlAccounts, setMlAccounts] = useState<ConnectedStoreAccount[]>([]);
+  const [shopeeAccounts, setShopeeAccounts] = useState<ConnectedStoreAccount[]>([]);
+  const [sellers, setSellers] = useState<SellerOption[]>([]);
   const [mlOauthConfigured, setMlOauthConfigured] = useState(true);
+  const [shopeeOauthConfigured, setShopeeOauthConfigured] = useState(false);
   const [mlShippingType, setMlShippingType] = useState("FULL + FLEX (Híbrido)");
   const [mlConnecting, setMlConnecting] = useState(false);
-  const [mlTestingId, setMlTestingId] = useState<string | null>(null);
-  const [mlTestFeedback, setMlTestFeedback] = useState<{ id: string; type: "success" | "error"; msg: string } | null>(null);
-  const mlConnected = mlAccounts.some((a) => a.status === "online");
+  const [testingAccountId, setTestingAccountId] = useState<string | null>(null);
+  const [accountFeedback, setAccountFeedback] = useState<{
+    id: string;
+    type: "success" | "error";
+    msg: string;
+  } | null>(null);
 
-  const [shopeeConnected, setShopeeConnected] = useState(false);
+  // Edição inline de Apelido, Imposto Padrão (%) e Vendedor Padrão por Loja
+  const [editingStoreId, setEditingStoreId] = useState<string | null>(null);
+  const [editStoreName, setEditStoreName] = useState<string>("");
+  const [editStoreTaxPct, setEditStoreTaxPct] = useState<string>("");
+  const [editStoreSellerId, setEditStoreSellerId] = useState<string>("");
+  const [savingStoreSettings, setSavingStoreSettings] = useState<boolean>(false);
+
+  // Formulário para adicionar nova loja Shopee
+  const [showAddShopeeForm, setShowAddShopeeForm] = useState<boolean>(false);
   const [shopeeAccountName, setShopeeAccountName] = useState("");
   const [shopeeShopId, setShopeeShopId] = useState("");
   const [shopeePartnerId, setShopeePartnerId] = useState("");
   const [shopeePartnerKey, setShopeePartnerKey] = useState("");
   const [shopeeAccessToken, setShopeeAccessToken] = useState("");
-  const [shopeeCouponSync, setShopeeCouponSync] = useState("Ativa (Com Desconto)");
+  const [shopeeDefaultTaxPct, setShopeeDefaultTaxPct] = useState("4");
+  const [shopeeDefaultSellerId, setShopeeDefaultSellerId] = useState("");
   const [shopeeConnecting, setShopeeConnecting] = useState(false);
-  const [shopeeTesting, setShopeeTesting] = useState(false);
-  const [shopeeTestFeedback, setShopeeTestFeedback] = useState<{ type: "success" | "error"; msg: string } | null>(null);
 
-  // Carrega status das integrações reais do backend
+  // Modal de importação de planilha oficial Shopee (.xlsx / .csv)
+  const [importModalSellerId, setImportModalSellerId] = useState<string | null>(null);
+
+  const mlConnected = mlAccounts.some((a) => a.status === "online");
+  const shopeeConnected = shopeeAccounts.some((a) => a.status === "online");
+
   const loadIntegrations = async () => {
     try {
-      const res = await fetch("/api/integrations");
-      if (res.ok) {
-        const data = await res.json();
+      const [intRes, sellersRes] = await Promise.all([
+        fetch("/api/integrations", { cache: "no-store" }),
+        fetch("/api/ml/sellers", { cache: "no-store" }).catch(() => null),
+      ]);
+
+      if (intRes.ok) {
+        const data = await intRes.json();
         setMlAccounts(data.mercadolivre?.accounts ?? []);
         setMlOauthConfigured(data.mercadolivre?.oauthConfigured !== false);
 
-        if (data.shopee && data.shopee.connected) {
-          setShopeeConnected(true);
-          setShopeeAccountName(data.shopee.account_name || "Loja Shopee");
-          setShopeeShopId(data.shopee.seller_id || "");
-        } else {
-          setShopeeConnected(false);
+        const shpAccounts: ConnectedStoreAccount[] = Array.isArray(data.shopee?.accounts)
+          ? data.shopee.accounts
+          : data.shopee?.connected && data.shopee?.id
+          ? [data.shopee]
+          : [];
+        setShopeeAccounts(shpAccounts);
+        setShopeeOauthConfigured(Boolean(data.shopee?.oauthConfigured));
+      }
+
+      if (sellersRes && sellersRes.ok) {
+        const sJson = await sellersRes.json().catch(() => null);
+        if (Array.isArray(sJson?.sellers)) {
+          setSellers(sJson.sellers);
         }
       }
     } catch (e) {
@@ -119,16 +170,19 @@ export function ConfiguracoesDashboard() {
     }
     loadIntegrations();
 
-    // Feedback de retorno OAuth se houver parâmetros na URL
     if (typeof window !== "undefined") {
       const sp = new URLSearchParams(window.location.search);
       if (sp.get("success") === "ml_connected") {
         alert("✅ Conta do Mercado Livre conectada com sucesso via OAuth!");
         window.history.replaceState({}, document.title, window.location.pathname + "?tab=marketplaces");
       }
+      if (sp.get("success") === "shopee_connected") {
+        alert("✅ Loja da Shopee conectada com sucesso via Shopee Open Platform V2!");
+        window.history.replaceState({}, document.title, window.location.pathname + "?tab=marketplaces");
+      }
       if (sp.get("error")) {
         const code = sp.get("error") || "";
-        alert(`❌ Erro na autorização: ${ML_OAUTH_ERRORS[code] || "Falha ao conectar. Tente novamente."}`);
+        alert(`❌ Erro na autorização: ${OAUTH_ERRORS[code] || "Falha ao conectar. Tente novamente."}`);
         window.history.replaceState({}, document.title, window.location.pathname + "?tab=marketplaces");
       }
     }
@@ -143,7 +197,6 @@ export function ConfiguracoesDashboard() {
   const [autoRepriceShopee, setAutoRepriceShopee] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
-  // Manipulador de cópia com feedback
   const handleCopy = (text: string, type: "url" | "token") => {
     navigator.clipboard.writeText(text);
     if (type === "url") {
@@ -155,7 +208,6 @@ export function ConfiguracoesDashboard() {
     }
   };
 
-  // Regera token de desenvolvimento/API
   const handleRegenerateToken = () => {
     const randomHex = Math.random().toString(36).substring(2, 10);
     const newToken = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLW1hc3RlciIsInJvbGUiOiJkZXYiLCJyYW5kIjoi${randomHex}fQ.erp-auth-key-${randomHex}`;
@@ -163,50 +215,108 @@ export function ConfiguracoesDashboard() {
     alert("Novo Token de Acesso gerado! Lembre-se de atualizá-lo no popup da extensão Chrome.");
   };
 
-  // OAuth oficial Mercado Livre (padrão Bling / Tiny): o servidor gera state + PKCE e redireciona
   const handleOAuthConnectML = () => {
     setMlConnecting(true);
     window.location.href = "/api/integrations/mercadolivre/authorize";
   };
 
-  // Testar conexão de uma conta ML específica
-  const handleTestML = async (account: MlAccount) => {
-    setMlTestingId(account.id);
-    setMlTestFeedback(null);
+  const handleOAuthConnectShopee = () => {
+    window.location.href = "/api/integrations/shopee/authorize";
+  };
+
+  const startEditingStore = (acc: ConnectedStoreAccount) => {
+    setEditingStoreId(acc.id);
+    setEditStoreName(acc.account_name);
+    setEditStoreTaxPct(
+      acc.default_tax_pct !== null && acc.default_tax_pct !== undefined
+        ? String(acc.default_tax_pct)
+        : ""
+    );
+    setEditStoreSellerId(acc.default_seller_id || "");
+  };
+
+  const handleSaveStoreSettings = async (acc: ConnectedStoreAccount) => {
+    setSavingStoreSettings(true);
+    setAccountFeedback(null);
+    try {
+      const res = await fetch("/api/integrations", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          integrationId: acc.id,
+          accountName: editStoreName.trim() || acc.account_name,
+          defaultTaxPct: editStoreTaxPct.trim() === "" ? null : Number(editStoreTaxPct),
+          defaultSellerId: editStoreSellerId || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Erro ao salvar configurações da loja.");
+      }
+      setEditingStoreId(null);
+      setAccountFeedback({
+        id: acc.id,
+        type: "success",
+        msg: "Apelido, alíquota de imposto e vendedor padrão da loja salvos!",
+      });
+      await loadIntegrations();
+    } catch (err) {
+      setAccountFeedback({
+        id: acc.id,
+        type: "error",
+        msg: err instanceof Error ? err.message : "Erro ao salvar loja.",
+      });
+    } finally {
+      setSavingStoreSettings(false);
+    }
+  };
+
+  const handleTestAccount = async (account: ConnectedStoreAccount) => {
+    setTestingAccountId(account.id);
+    setAccountFeedback(null);
     try {
       const res = await fetch("/api/integrations/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ platform: "mercadolivre", sellerId: account.seller_id }),
+        body: JSON.stringify({ platform: account.platform, sellerId: account.seller_id }),
       });
       const json = await res.json();
-      setMlTestFeedback({
+      setAccountFeedback({
         id: account.id,
         type: res.ok && json.success ? "success" : "error",
         msg: json.message || json.error || "Erro ao testar canal.",
       });
       if (!res.ok) loadIntegrations();
     } catch {
-      setMlTestFeedback({ id: account.id, type: "error", msg: "Falha de comunicação com o servidor do ERP." });
+      setAccountFeedback({
+        id: account.id,
+        type: "error",
+        msg: "Falha de comunicação com o servidor do ERP.",
+      });
     } finally {
-      setMlTestingId(null);
+      setTestingAccountId(null);
     }
   };
 
-  // Desconectar uma conta ML específica
-  const handleDisconnectML = async (account: MlAccount) => {
-    if (!confirm(`Deseja desconectar a conta "${account.account_name}" do Mercado Livre? A sincronização será pausada.`)) return;
+  const handleDisconnectAccount = async (account: ConnectedStoreAccount) => {
+    const channelLabel = account.platform === "mercadolivre" ? "Mercado Livre" : "Shopee";
+    if (
+      !confirm(
+        `Deseja desconectar a loja "${account.account_name}" (${channelLabel})? Os pedidos já importados continuarão preservados no histórico.`
+      )
+    ) {
+      return;
+    }
     try {
       const res = await fetch("/api/integrations/disconnect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ platform: "mercadolivre", integrationId: account.id }),
+        body: JSON.stringify({ platform: account.platform, integrationId: account.id }),
       });
       const json = await res.json();
       if (res.ok) {
-        setMlTestFeedback(null);
+        setAccountFeedback(null);
         await loadIntegrations();
-        alert("Conta desconectada. Para revogar o acesso também no Mercado Livre, acesse Minha conta > Segurança > Aplicativos conectados.");
       } else {
         alert(`❌ ${json.error || "Falha ao desconectar."}`);
       }
@@ -215,34 +325,36 @@ export function ConfiguracoesDashboard() {
     }
   };
 
-  // Conectar Shopee
   const handleConnectShopee = async () => {
-    if (!shopeeShopId.trim() && !shopeePartnerId.trim()) {
-      alert("Por favor, informe o Shop ID ou credenciais de parceiro da Shopee.");
+    if (!shopeeShopId.trim()) {
+      alert("Informe o Shop ID (código da loja Shopee) para diferenciá-la das demais lojas.");
       return;
     }
     setShopeeConnecting(true);
-    setShopeeTestFeedback(null);
     try {
       const res = await fetch("/api/integrations/shopee/connect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          accountName: shopeeAccountName.trim(),
           shopId: shopeeShopId.trim(),
           partnerId: shopeePartnerId.trim(),
           partnerKey: shopeePartnerKey.trim(),
           accessToken: shopeeAccessToken.trim(),
-          accountName: shopeeAccountName.trim(),
+          defaultTaxPct: shopeeDefaultTaxPct.trim() === "" ? null : Number(shopeeDefaultTaxPct),
+          defaultSellerId: shopeeDefaultSellerId || null,
         }),
       });
 
       const json = await res.json();
       if (res.ok && json.success) {
-        setShopeeConnected(true);
-        setShopeeAccountName(json.account.account_name);
-        setShopeeShopId(json.account.seller_id);
-        alert(`✅ ${json.message}`);
-        loadIntegrations();
+        setShopeeAccountName("");
+        setShopeeShopId("");
+        setShopeePartnerId("");
+        setShopeePartnerKey("");
+        setShopeeAccessToken("");
+        setShowAddShopeeForm(false);
+        await loadIntegrations();
       } else {
         alert(`❌ Erro: ${json.error}`);
       }
@@ -253,52 +365,6 @@ export function ConfiguracoesDashboard() {
     }
   };
 
-  // Testar Conexão Shopee
-  const handleTestShopee = async () => {
-    setShopeeTesting(true);
-    setShopeeTestFeedback(null);
-    try {
-      const res = await fetch("/api/integrations/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ platform: "shopee" }),
-      });
-      const json = await res.json();
-      if (res.ok && json.success) {
-        setShopeeTestFeedback({ type: "success", msg: json.message });
-      } else {
-        setShopeeTestFeedback({ type: "error", msg: json.error || "Erro ao testar Shopee." });
-      }
-    } catch {
-      setShopeeTestFeedback({ type: "error", msg: "Falha de comunicação." });
-    } finally {
-      setShopeeTesting(false);
-    }
-  };
-
-  // Desconectar Shopee (1-Clique)
-  const handleDisconnectShopee = async () => {
-    if (confirm("Deseja realmente desconectar a loja da Shopee?")) {
-      try {
-        const res = await fetch("/api/integrations/disconnect", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ platform: "shopee" }),
-        });
-        if (res.ok) {
-          setShopeeConnected(false);
-          setShopeeShopId("");
-          setShopeeAccountName("");
-          setShopeeTestFeedback(null);
-          alert("Loja Shopee desconectada com sucesso!");
-        }
-      } catch (err) {
-        console.error(err);
-      }
-    }
-  };
-
-  // Testador de Conexão com o endpoint local do ERP
   const handleTestConnection = async () => {
     setTestResult({ status: "testing" });
     try {
@@ -327,6 +393,80 @@ export function ConfiguracoesDashboard() {
     setTimeout(() => setSavedSuccess(false), 3000);
   };
 
+  const renderStoreEditor = (account: ConnectedStoreAccount) => {
+    if (editingStoreId !== account.id) return null;
+    return (
+      <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5 mt-2 shadow-2xs">
+        <div className="text-[11px] font-bold text-slate-800">
+          Regras Exclusivas desta Loja (Multi-CNPJ / Repasse)
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="sm:col-span-2">
+            <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+              Apelido da Loja no ERP
+            </label>
+            <input
+              type="text"
+              value={editStoreName}
+              onChange={(e) => setEditStoreName(e.target.value)}
+              placeholder="Ex: ML Matriz / Shopee Filial"
+              className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs font-semibold text-slate-900"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+              Imposto Padrão (%)
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              max="100"
+              value={editStoreTaxPct}
+              onChange={(e) => setEditStoreTaxPct(e.target.value)}
+              placeholder="Ex: 4.00"
+              className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs font-mono text-slate-900"
+            />
+          </div>
+        </div>
+        <div>
+          <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+            Vendedor / Sócio Padrão desta Loja (Opcional)
+          </label>
+          <select
+            value={editStoreSellerId}
+            onChange={(e) => setEditStoreSellerId(e.target.value)}
+            className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1.5 text-xs text-slate-800"
+          >
+            <option value="">Usar regra do SKU / Sem padrão fixo</option>
+            {sellers.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setEditingStoreId(null)}
+            className="px-2.5 py-1 rounded border border-slate-200 text-slate-600 text-[11px] font-semibold hover:bg-slate-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={savingStoreSettings}
+            onClick={() => handleSaveStoreSettings(account)}
+            className="px-3 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold disabled:opacity-50"
+          >
+            {savingStoreSettings ? "Salvando..." : "Salvar Loja"}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4 max-w-[1400px] mx-auto pb-8">
       {/* Abas Superiores Estilo Tiny ERP */}
@@ -340,8 +480,8 @@ export function ConfiguracoesDashboard() {
           }`}
         >
           <ShoppingBag className="w-3.5 h-3.5" />
-          <span>Contas de Marketplaces</span>
-          {(!mlConnected && !shopeeConnected) && (
+          <span>Contas de Marketplaces ({mlAccounts.length + shopeeAccounts.length})</span>
+          {!mlConnected && !shopeeConnected && (
             <span className="w-2 h-2 rounded-full bg-amber-500" title="Pendente de vínculo"></span>
           )}
         </button>
@@ -383,43 +523,51 @@ export function ConfiguracoesDashboard() {
         </button>
       </div>
 
-      {/* CONTEÚDO 1: CONTAS DE MARKETPLACES (Mercado Livre & Shopee - Padrão Tiny / Bling) */}
+      {/* CONTEÚDO 1: CONTAS DE MARKETPLACES (Multi-Loja Mercado Livre & Shopee) */}
       {activeTab === "marketplaces" && (
         <div className="space-y-4">
-          {/* Alerta de Status Geral */}
           {!mlConnected && !shopeeConnected && (
             <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 text-xs text-amber-800 flex items-start gap-3 shadow-2xs">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
-                <strong className="text-amber-900">Nenhum canal de marketplace conectado no momento.</strong>
+                <strong className="text-amber-900">
+                  Nenhum canal de marketplace conectado no momento.
+                </strong>
                 <p className="text-[11px] text-amber-700 mt-0.5 leading-relaxed">
-                  Conecte sua conta do <strong>Mercado Livre</strong> e da <strong>Shopee</strong> abaixo com a mesma facilidade do <strong>Tiny ERP</strong> ou <strong>Bling</strong>. Seus tokens são criptografados no servidor com Row Level Security (RLS).
+                  Conecte quantas contas desejar do <strong>Mercado Livre</strong> e da{" "}
+                  <strong>Shopee</strong>. Cada loja tem análise individual isolada e visão
+                  consolidada automática em todo o ERP.
                 </p>
               </div>
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* CARD MERCADO LIVRE */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+            {/* CARD MERCADO LIVRE MULTI-CONTA */}
             <div
               className={`bg-white border rounded-xl p-5 shadow-2xs space-y-4 transition-all ${
                 mlConnected ? "border-emerald-300 ring-1 ring-emerald-100" : "border-slate-200"
               }`}
             >
-              {/* Cabeçalho do Card */}
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div className="flex items-center space-x-2.5">
-                  <span className="w-3.5 h-3.5 rounded-full bg-[#FFE600] border border-amber-400 flex items-center justify-center text-[8px] font-black text-slate-950">
+                  <span className="w-5 h-5 rounded-full bg-[#FFE600] border border-amber-400 flex items-center justify-center text-[9px] font-black text-slate-950">
                     ML
                   </span>
                   <div>
-                    <h3 className="text-xs font-bold text-slate-900">Mercado Livre Oficial</h3>
-                    <p className="text-[10px] text-slate-500">API de Catálogo, Preços e Vendas</p>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      Mercado Livre Oficial ({mlAccounts.length}{" "}
+                      {mlAccounts.length === 1 ? "loja" : "lojas"})
+                    </h3>
+                    <p className="text-[10px] text-slate-500">
+                      Multi-conta OAuth 2.0 com isolamento por Seller ID
+                    </p>
                   </div>
                 </div>
                 {mlConnected ? (
                   <span className="text-[10px] bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full border border-emerald-200 font-bold flex items-center gap-1.5 shadow-2xs">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> Conectado
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>{" "}
+                    Ativo
                   </span>
                 ) : (
                   <span className="text-[10px] bg-slate-100 text-slate-600 px-2.5 py-1 rounded-full border border-slate-300 font-semibold flex items-center gap-1.5">
@@ -432,7 +580,12 @@ export function ConfiguracoesDashboard() {
                 <div className="space-y-2.5 text-xs">
                   {mlAccounts.map((account) => {
                     const needsReauth = account.status === "reauth_required";
-                    const feedback = mlTestFeedback?.id === account.id ? mlTestFeedback : null;
+                    const feedback =
+                      accountFeedback?.id === account.id ? accountFeedback : null;
+                    const assignedSellerName = sellers.find(
+                      (s) => s.id === account.default_seller_id
+                    )?.name;
+
                     return (
                       <div
                         key={account.id}
@@ -444,31 +597,63 @@ export function ConfiguracoesDashboard() {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="font-bold text-slate-900 text-sm flex items-center gap-2 min-w-0">
-                            <Store className={`w-4 h-4 shrink-0 ${needsReauth ? "text-amber-600" : "text-emerald-600"}`} />
+                            <Store
+                              className={`w-4 h-4 shrink-0 ${
+                                needsReauth ? "text-amber-600" : "text-emerald-600"
+                              }`}
+                            />
                             <span className="truncate">{account.account_name}</span>
                           </div>
-                          {needsReauth ? (
-                            <span className="text-[10px] bg-amber-500 text-white font-bold px-2 py-0.5 rounded-full shrink-0">
-                              Reautorizar
-                            </span>
-                          ) : (
-                            <span className="text-[10px] bg-emerald-600 text-white font-bold px-2 py-0.5 rounded-full uppercase shrink-0">
-                              {account.metadata?.reputation?.replace(/^\d+_/, "") || "Ativa"}
-                            </span>
-                          )}
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 pt-1 border-t border-emerald-100/60">
-                          <div>
-                            ID Vendedor: <code className="font-bold text-slate-800">{account.seller_id}</code>
-                          </div>
-                          <div>
-                            Tokens: <span className="text-emerald-700 font-semibold">AES-256 + renovação automática</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditingStore(account)}
+                              className="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[10px] font-semibold flex items-center gap-1"
+                              title="Renomear loja e definir imposto / vendedor padrão"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Configurar Loja</span>
+                            </button>
+                            {needsReauth ? (
+                              <span className="text-[10px] bg-amber-500 text-white font-bold px-2 py-0.5 rounded-full">
+                                Reautorizar
+                              </span>
+                            ) : (
+                              <span className="text-[10px] bg-emerald-600 text-white font-bold px-2 py-0.5 rounded-full uppercase">
+                                {account.metadata?.reputation?.replace(/^\d+_/, "") || "Ativa"}
+                              </span>
+                            )}
                           </div>
                         </div>
 
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] text-slate-600 pt-1 border-t border-emerald-100/60">
+                          <div>
+                            Seller ID:{" "}
+                            <code className="font-bold text-slate-800">{account.seller_id}</code>
+                          </div>
+                          <div>
+                            Imposto Loja:{" "}
+                            <strong className="text-slate-800">
+                              {account.default_tax_pct !== null &&
+                              account.default_tax_pct !== undefined
+                                ? `${account.default_tax_pct}%`
+                                : "Padrão SKU"}
+                            </strong>
+                          </div>
+                          <div>
+                            Sócio Padrão:{" "}
+                            <strong className="text-slate-800">
+                              {assignedSellerName || "Padrão SKU"}
+                            </strong>
+                          </div>
+                        </div>
+
+                        {renderStoreEditor(account)}
+
                         {needsReauth && (
                           <p className="text-[11px] text-amber-800">
-                            A autorização desta conta expirou ou foi revogada no Mercado Livre. Reconecte para retomar a sincronização.
+                            A autorização desta conta expirou ou foi revogada no Mercado Livre.
+                            Reconecte para retomar a sincronização.
                           </p>
                         )}
 
@@ -503,18 +688,24 @@ export function ConfiguracoesDashboard() {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => handleTestML(account)}
-                              disabled={mlTestingId === account.id}
+                              onClick={() => handleTestAccount(account)}
+                              disabled={testingAccountId === account.id}
                               className="px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-60"
                             >
-                              <RefreshCw className={`w-3.5 h-3.5 ${mlTestingId === account.id ? "animate-spin" : ""}`} />
-                              <span>{mlTestingId === account.id ? "Testando..." : "Testar Conexão"}</span>
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${
+                                  testingAccountId === account.id ? "animate-spin" : ""
+                                }`}
+                              />
+                              <span>
+                                {testingAccountId === account.id ? "Testando..." : "Testar Conexão"}
+                              </span>
                             </button>
                           )}
 
                           <button
                             type="button"
-                            onClick={() => handleDisconnectML(account)}
+                            onClick={() => handleDisconnectAccount(account)}
                             className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition"
                           >
                             <Unlink className="w-3.5 h-3.5" />
@@ -542,19 +733,20 @@ export function ConfiguracoesDashboard() {
                 </div>
               )}
 
-              {/* Webhook de Vendas em Tempo Real (100% Gratuito) */}
+              {/* Webhook de Vendas em Tempo Real */}
               <div className="bg-emerald-50/60 border border-emerald-200 rounded-lg p-3 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-bold text-emerald-950 text-[11px] flex items-center gap-1.5">
                     <Zap className="w-3.5 h-3.5 text-emerald-600" />
-                    Webhook de Vendas Automáticas (Tempo Real)
+                    Webhook de Vendas Automáticas (Multi-Conta ML)
                   </span>
                   <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
                     orders_v2 · shipments · items
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-600 leading-relaxed">
-                  Cole esta URL em <strong>Notificações Webhooks</strong> no DevCenter do Mercado Livre para as vendas e baixas de estoque caírem sozinhas no ERP:
+                  O mesmo endpoint identifica automaticamente o <code>user_id</code> (Seller ID) de
+                  qualquer uma das suas lojas ML conectadas sem misturar pedidos:
                 </p>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -567,30 +759,38 @@ export function ConfiguracoesDashboard() {
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard.writeText(`${erpUrl.replace(/\/$/, "")}/api/webhooks/mercadolivre`);
+                      navigator.clipboard.writeText(
+                        `${erpUrl.replace(/\/$/, "")}/api/webhooks/mercadolivre`
+                      );
                       setCopiedWebhook(true);
                       setTimeout(() => setCopiedWebhook(false), 2000);
                     }}
                     className="px-2.5 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 transition"
                   >
-                    {copiedWebhook ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedWebhook ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
                     <span>{copiedWebhook ? "Copiado!" : "Copiar"}</span>
                   </button>
                 </div>
               </div>
 
-              {/* Conexão OAuth oficial (padrão Bling / Tiny) */}
               <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3.5 space-y-3 text-xs">
                 <p className="text-[11px] text-slate-600 leading-relaxed">
                   {mlAccounts.length > 0 ? (
                     <>
-                      Para adicionar <strong>outra conta</strong>, saia da conta atual no site do Mercado Livre e clique abaixo
-                      fazendo login com a nova conta.
+                      Para conectar sua <strong>2ª loja do Mercado Livre</strong>, abra o site do
+                      Mercado Livre em outra aba, troque para o login da outra conta (ou use janela
+                      logada nela) e clique abaixo. Depois clique em{" "}
+                      <strong>Configurar Loja</strong> para dar um apelido claro (ex:{" "}
+                      <em>ML Matriz</em> / <em>ML Filial</em>).
                     </>
                   ) : (
                     <>
-                      Você será levado à tela oficial do <strong>Mercado Livre</strong> para autorizar o ERP. Nunca pedimos sua
-                      senha: recebemos apenas um token, criptografado e renovado automaticamente.
+                      Você será levado à tela oficial do <strong>Mercado Livre</strong> para
+                      autorizar o ERP com OAuth 2.0 + PKCE.
                     </>
                   )}
                 </p>
@@ -599,7 +799,7 @@ export function ConfiguracoesDashboard() {
                   <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     <span>
-                      Integração ainda não configurada no servidor. Defina <code>ML_CLIENT_ID</code>, <code>ML_CLIENT_SECRET</code>,{" "}
+                      Defina <code>ML_CLIENT_ID</code>, <code>ML_CLIENT_SECRET</code>,{" "}
                       <code>ML_REDIRECT_URI</code> e <code>INTEGRATIONS_ENCRYPTION_KEY</code>.
                     </span>
                   </div>
@@ -610,45 +810,49 @@ export function ConfiguracoesDashboard() {
                   id="ml-oauth-connect"
                   onClick={handleOAuthConnectML}
                   disabled={mlConnecting || !mlOauthConfigured}
-                  className="w-full py-2.5 bg-[#FFE600] hover:bg-[#F0D800] text-slate-950 font-bold rounded-lg text-xs flex items-center justify-center gap-2 transition shadow-xs active:scale-98 disabled:opacity-60 disabled:cursor-not-allowed"
+                  className="w-full py-2.5 bg-[#FFE600] hover:bg-[#F0D800] text-slate-950 font-bold rounded-lg text-xs flex items-center justify-center gap-2 transition shadow-xs active:scale-98 disabled:opacity-60"
                 >
-                  {mlAccounts.length > 0 ? <LinkIcon className="w-4 h-4" /> : <Zap className="w-4 h-4 fill-slate-950" />}
+                  {mlAccounts.length > 0 ? (
+                    <Plus className="w-4 h-4" />
+                  ) : (
+                    <Zap className="w-4 h-4 fill-slate-950" />
+                  )}
                   <span>
                     {mlConnecting
                       ? "Abrindo Mercado Livre..."
                       : mlAccounts.length > 0
-                        ? "Adicionar outra conta do Mercado Livre"
-                        : "Conectar com Mercado Livre"}
+                      ? "Adicionar outra loja do Mercado Livre"
+                      : "Conectar com Mercado Livre"}
                   </span>
                 </button>
-
-                <div className="text-[10px] text-slate-500 text-center flex items-center justify-center gap-1">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>OAuth 2.0 oficial com PKCE · tokens criptografados (AES-256-GCM)</span>
-                </div>
               </div>
             </div>
 
-            {/* CARD SHOPEE */}
+            {/* CARD SHOPEE MULTI-CONTA (API V2 + IMPORTAÇÃO DE RELATÓRIOS) */}
             <div
               className={`bg-white border rounded-xl p-5 shadow-2xs space-y-4 transition-all ${
                 shopeeConnected ? "border-emerald-300 ring-1 ring-emerald-100" : "border-slate-200"
               }`}
             >
-              {/* Cabeçalho do Card */}
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div className="flex items-center space-x-2.5">
-                  <span className="w-3.5 h-3.5 rounded-full bg-[#EE4D2D] flex items-center justify-center text-[8px] font-black text-white">
+                  <span className="w-5 h-5 rounded-full bg-[#EE4D2D] flex items-center justify-center text-[9px] font-black text-white">
                     S
                   </span>
                   <div>
-                    <h3 className="text-xs font-bold text-slate-900">Shopee Brasil</h3>
-                    <p className="text-[10px] text-slate-500">Shopee Open Platform V2</p>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      Shopee Brasil ({shopeeAccounts.length}{" "}
+                      {shopeeAccounts.length === 1 ? "loja" : "lojas"})
+                    </h3>
+                    <p className="text-[10px] text-slate-500">
+                      Shopee Open Platform V2 + Importador Oficial .XLSX / .CSV
+                    </p>
                   </div>
                 </div>
                 {shopeeConnected ? (
                   <span className="text-[10px] bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full border border-emerald-200 font-bold flex items-center gap-1.5 shadow-2xs">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> Conectado
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>{" "}
+                    Ativo
                   </span>
                 ) : (
                   <span className="text-[10px] bg-slate-100 text-slate-600 px-2.5 py-1 rounded-full border border-slate-300 font-semibold flex items-center gap-1.5">
@@ -657,141 +861,281 @@ export function ConfiguracoesDashboard() {
                 )}
               </div>
 
-              {shopeeConnected ? (
-                /* Estado Conectado Shopee */
-                <div className="space-y-3.5 text-xs">
-                  <div className="bg-gradient-to-br from-emerald-50/60 to-slate-50 border border-emerald-100 p-3.5 rounded-lg space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold text-slate-500">Loja Vinculada:</span>
-                      <span className="text-[10px] bg-orange-600 text-white font-bold px-2 py-0.5 rounded-full uppercase">
-                        Oficial Shopee
-                      </span>
-                    </div>
-                    <div className="font-bold text-slate-900 text-sm flex items-center gap-2">
-                      <ShoppingBag className="w-4 h-4 text-orange-600" />
-                      <span>{shopeeAccountName}</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 pt-1 border-t border-emerald-100/60">
-                      <div>
-                        Shop ID: <code className="font-bold text-slate-800">{shopeeShopId}</code>
+              {/* Lista de Lojas Shopee Conectadas */}
+              {shopeeAccounts.length > 0 && (
+                <div className="space-y-2.5 text-xs">
+                  {shopeeAccounts.map((account) => {
+                    const feedback =
+                      accountFeedback?.id === account.id ? accountFeedback : null;
+                    const assignedSellerName = sellers.find(
+                      (s) => s.id === account.default_seller_id
+                    )?.name;
+
+                    return (
+                      <div
+                        key={account.id}
+                        className="bg-gradient-to-br from-orange-50/50 to-slate-50 border border-orange-200/80 p-3.5 rounded-lg space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-bold text-slate-900 text-sm flex items-center gap-2 min-w-0">
+                            <ShoppingBag className="w-4 h-4 text-[#EE4D2D] shrink-0" />
+                            <span className="truncate">{account.account_name}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditingStore(account)}
+                              className="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[10px] font-semibold flex items-center gap-1"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Configurar Loja</span>
+                            </button>
+                            <span className="text-[10px] bg-[#EE4D2D] text-white font-bold px-2 py-0.5 rounded-full uppercase">
+                              Shopee
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] text-slate-600 pt-1 border-t border-orange-100">
+                          <div>
+                            Shop ID:{" "}
+                            <code className="font-bold text-slate-800">{account.seller_id}</code>
+                          </div>
+                          <div>
+                            Imposto Loja:{" "}
+                            <strong className="text-slate-800">
+                              {account.default_tax_pct !== null &&
+                              account.default_tax_pct !== undefined
+                                ? `${account.default_tax_pct}%`
+                                : "Padrão SKU"}
+                            </strong>
+                          </div>
+                          <div>
+                            Sócio Padrão:{" "}
+                            <strong className="text-slate-800">
+                              {assignedSellerName || "Padrão SKU"}
+                            </strong>
+                          </div>
+                        </div>
+
+                        {renderStoreEditor(account)}
+
+                        {feedback && (
+                          <div
+                            className={`p-2.5 rounded-lg text-xs flex items-center gap-2 ${
+                              feedback.type === "success"
+                                ? "bg-emerald-50 border border-emerald-200 text-emerald-800"
+                                : "bg-red-50 border border-red-200 text-red-800"
+                            }`}
+                          >
+                            {feedback.type === "success" ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            ) : (
+                              <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                            )}
+                            <span>{feedback.msg}</span>
+                          </div>
+                        )}
+
+                        <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleTestAccount(account)}
+                              disabled={testingAccountId === account.id}
+                              className="px-2.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-60"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${
+                                  testingAccountId === account.id ? "animate-spin" : ""
+                                }`}
+                              />
+                              <span>Testar</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setImportModalSellerId(account.seller_id)}
+                              className="px-2.5 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5" />
+                              <span>Importar Pedidos / Anúncios (.XLSX/.CSV)</span>
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleDisconnectAccount(account)}
+                            className="px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-xs font-semibold flex items-center gap-1 transition"
+                          >
+                            <Unlink className="w-3.5 h-3.5" />
+                            <span>Remover</span>
+                          </button>
+                        </div>
                       </div>
-                      <div>
-                        Sincronia: <span className="text-emerald-700 font-semibold">Ativa e Monitorada</span>
-                      </div>
-                    </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Formulário de Cadastro / Conexão de Nova Loja Shopee */}
+              {shopeeAccounts.length === 0 || showAddShopeeForm ? (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-900">
+                      {shopeeAccounts.length > 0
+                        ? "Cadastrar Outra Loja Shopee"
+                        : "Cadastrar Loja Shopee no ERP"}
+                    </span>
+                    {shopeeAccounts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAddShopeeForm(false)}
+                        className="text-[11px] text-slate-500 hover:text-slate-800 font-semibold"
+                      >
+                        Fechar
+                      </button>
+                    )}
                   </div>
 
-                  <div>
-                    <label className="text-[11px] text-slate-600 font-semibold block mb-1">
-                      Sincronia Automática de Cupons e Ofertas
-                    </label>
-                    <select
-                      value={shopeeCouponSync}
-                      onChange={(e) => setShopeeCouponSync(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 font-medium focus:outline-none"
+                  {shopeeOauthConfigured && (
+                    <button
+                      type="button"
+                      onClick={handleOAuthConnectShopee}
+                      className="w-full py-2 bg-[#EE4D2D] hover:bg-[#D73211] text-white rounded-lg text-xs font-bold flex items-center justify-center gap-2 shadow-xs"
                     >
-                      <option>Ativa (Com Desconto & Cupons)</option>
-                      <option>Apenas Preço Cheio de Tabela</option>
-                      <option>Desativada</option>
-                    </select>
-                  </div>
-
-                  {shopeeTestFeedback && (
-                    <div
-                      className={`p-2.5 rounded-lg text-xs flex items-center gap-2 ${
-                        shopeeTestFeedback.type === "success"
-                          ? "bg-emerald-50 border border-emerald-200 text-emerald-800"
-                          : "bg-red-50 border border-red-200 text-red-800"
-                      }`}
-                    >
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>{shopeeTestFeedback.msg}</span>
-                    </div>
+                      <Zap className="w-3.5 h-3.5" />
+                      <span>Autorizar via OAuth Oficial Shopee Open Platform V2</span>
+                    </button>
                   )}
 
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <button
-                      onClick={handleTestShopee}
-                      disabled={shopeeTesting}
-                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-60"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${shopeeTesting ? "animate-spin" : ""}`} />
-                      <span>{shopeeTesting ? "Testando..." : "Testar Conexão"}</span>
-                    </button>
-
-                    <button
-                      onClick={handleDisconnectShopee}
-                      className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition"
-                    >
-                      <Unlink className="w-3.5 h-3.5" />
-                      <span>Desconectar Loja</span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                /* Estado Desconectado Shopee */
-                <div className="space-y-3.5 text-xs">
-                  <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Insira as credenciais do <strong>Shopee Open Platform</strong> ou o Shop ID da sua loja para conectar e sincronizar estoque e preços.
-                  </p>
-
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="text-[11px] text-slate-700 font-semibold block mb-1">
-                        Shop ID
+                        Apelido da Loja no ERP *
                       </label>
                       <input
                         type="text"
-                        placeholder="Ex: 98127391"
+                        placeholder="Ex: Shopee Oficial PPF"
+                        value={shopeeAccountName}
+                        onChange={(e) => setShopeeAccountName(e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-slate-700 font-semibold block mb-1">
+                        Shop ID (Código da Loja) *
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ex: 981273912"
                         value={shopeeShopId}
                         onChange={(e) => setShopeeShopId(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 font-mono focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-slate-700 font-semibold block mb-1">
-                        Partner ID (Opcional)
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Ex: 2009812"
-                        value={shopeePartnerId}
-                        onChange={(e) => setShopeePartnerId(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 font-mono focus:outline-none"
+                        className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 font-mono focus:outline-none"
                       />
                     </div>
                   </div>
 
-                  <div>
-                    <label className="text-[11px] text-slate-700 font-semibold block mb-1">
-                      Partner Key ou Token de Acesso da Loja
-                    </label>
-                    <input
-                      type="password"
-                      placeholder="Chave secreta ou Token da Loja..."
-                      value={shopeeAccessToken || shopeePartnerKey}
-                      onChange={(e) => {
-                        setShopeeAccessToken(e.target.value);
-                        setShopeePartnerKey(e.target.value);
-                      }}
-                      className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 font-mono focus:outline-none"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] text-slate-700 font-semibold block mb-1">
+                        Alíquota Imposto desta Loja (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        value={shopeeDefaultTaxPct}
+                        onChange={(e) => setShopeeDefaultTaxPct(e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 font-mono focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-slate-700 font-semibold block mb-1">
+                        Vendedor / Sócio Padrão (Opcional)
+                      </label>
+                      <select
+                        value={shopeeDefaultSellerId}
+                        onChange={(e) => setShopeeDefaultSellerId(e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none"
+                      >
+                        <option value="">Usar regra do SKU</option>
+                        {sellers.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
+
+                  <details className="bg-white border border-slate-200 rounded-lg p-2.5">
+                    <summary className="text-[11px] font-semibold text-slate-700 cursor-pointer">
+                      Credenciais Shopee Open Platform V2 (Opcional — para Sync Automático via API)
+                    </summary>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2.5">
+                      <div>
+                        <label className="text-[10px] text-slate-600 font-semibold block mb-0.5">
+                          Partner ID
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Ex: 2009812"
+                          value={shopeePartnerId}
+                          onChange={(e) => setShopeePartnerId(e.target.value)}
+                          className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-slate-600 font-semibold block mb-0.5">
+                          Partner Key
+                        </label>
+                        <input
+                          type="password"
+                          placeholder="Chave HMAC Partner..."
+                          value={shopeePartnerKey}
+                          onChange={(e) => setShopeePartnerKey(e.target.value)}
+                          className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs font-mono"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="text-[10px] text-slate-600 font-semibold block mb-0.5">
+                          Access Token da Loja
+                        </label>
+                        <input
+                          type="password"
+                          placeholder="Token OAuth da loja (se já gerado)..."
+                          value={shopeeAccessToken}
+                          onChange={(e) => setShopeeAccessToken(e.target.value)}
+                          className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+                  </details>
 
                   <button
                     type="button"
                     onClick={handleConnectShopee}
                     disabled={shopeeConnecting}
-                    className="w-full py-2.5 bg-[#EE4D2D] hover:bg-[#D73211] text-white rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition shadow-xs active:scale-98"
+                    className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition shadow-xs"
                   >
                     <LinkIcon className="w-3.5 h-3.5" />
-                    <span>{shopeeConnecting ? "Conectando..." : "Vincular Loja Shopee"}</span>
+                    <span>
+                      {shopeeConnecting ? "Salvando loja..." : "Salvar e Ativar Loja Shopee no ERP"}
+                    </span>
                   </button>
-
-                  <div className="text-[10px] text-slate-500 text-center flex items-center justify-center gap-1">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Conexão segura compatível com o padrão Tiny e Bling ERP.</span>
-                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddShopeeForm(true)}
+                    className="flex-1 py-2.5 bg-[#EE4D2D] hover:bg-[#D73211] text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Adicionar Outra Loja Shopee</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -802,7 +1146,6 @@ export function ConfiguracoesDashboard() {
       {/* CONTEÚDO 2: EXTENSÃO & CHAVES DE API */}
       {activeTab === "api" && (
         <div className="space-y-4">
-          {/* Card de Download Autenticado da Extensão Chrome */}
           <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border border-indigo-700/50 rounded-lg p-5 text-white shadow-md relative overflow-hidden">
             <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-1.5 max-w-2xl">
@@ -824,7 +1167,12 @@ export function ConfiguracoesDashboard() {
                   Instalar Extensão no Computador de Trabalho
                 </h3>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Baixe o arquivo compactado (.zip) da extensão para instalar no Google Chrome deste ou de qualquer outro PC onde você for operar o ERP. A extensão captura dados dos concorrentes no Mercado Livre e Shopee e sincroniza com o ERP. Sempre que uma nova atualização for lançada (versão atual: <strong>v{EXTENSION_VERSION}</strong> de <strong>{EXTENSION_UPDATED_AT}</strong>), basta baixar novamente e clicar em &quot;Recarregar&quot; no Chrome.
+                  Baixe o arquivo compactado (.zip) da extensão para instalar no Google Chrome deste
+                  ou de qualquer outro PC onde você for operar o ERP. A extensão captura dados dos
+                  concorrentes no Mercado Livre e Shopee e sincroniza com o ERP. Sempre que uma nova
+                  atualização for lançada (versão atual: <strong>v{EXTENSION_VERSION}</strong> de{" "}
+                  <strong>{EXTENSION_UPDATED_AT}</strong>), basta baixar novamente e clicar em
+                  &quot;Recarregar&quot; no Chrome.
                 </p>
               </div>
 
@@ -841,7 +1189,7 @@ export function ConfiguracoesDashboard() {
               </div>
             </div>
           </div>
-          {/* Banner de Status da Conexão */}
+
           <div className="bg-white border border-emerald-200 rounded p-4 flex items-center justify-between shadow-2xs">
             <div className="flex items-center space-x-3">
               <div className="w-9 h-9 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600">
@@ -850,7 +1198,8 @@ export function ConfiguracoesDashboard() {
               <div>
                 <h3 className="text-xs font-bold text-slate-900">API de Coleta da Extensão Pronta</h3>
                 <p className="text-[11px] text-slate-500">
-                  O endpoint <code>/api/competitors/sync</code> está disponível para receber coletas de concorrentes mesmo sem vínculo direto às contas dos marketplaces.
+                  O endpoint <code>/api/competitors/sync</code> está disponível para receber coletas
+                  de concorrentes mesmo sem vínculo direto às contas dos marketplaces.
                 </p>
               </div>
             </div>
@@ -859,7 +1208,9 @@ export function ConfiguracoesDashboard() {
               disabled={testResult.status === "testing"}
               className="px-3 py-1.5 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded flex items-center gap-1.5 transition-colors disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${testResult.status === "testing" ? "animate-spin" : ""}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${testResult.status === "testing" ? "animate-spin" : ""}`}
+              />
               Testar Conexão Local
             </button>
           </div>
@@ -883,21 +1234,22 @@ export function ConfiguracoesDashboard() {
             </div>
           )}
 
-          {/* Cartões com Parâmetros de Conexão */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Cartão 1: URL do ERP */}
             <div className="bg-white border border-[#E2E8F0] rounded p-4 shadow-2xs space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-2">
                   <Globe className="w-4 h-4 text-sky-600" />
-                  <span className="text-xs font-bold text-slate-900">URL do ERP (Servidor / SaaS)</span>
+                  <span className="text-xs font-bold text-slate-900">
+                    URL do ERP (Servidor / SaaS)
+                  </span>
                 </div>
                 <span className="text-[10px] bg-sky-50 text-sky-700 px-2 py-0.5 rounded border border-sky-200 font-semibold">
                   Local / Produção
                 </span>
               </div>
               <p className="text-[11px] text-slate-500">
-                Esta é a URL que deve ser inserida no campo <strong>URL da API / SaaS</strong> do popup da extensão:
+                Esta é a URL que deve ser inserida no campo <strong>URL da API / SaaS</strong> do
+                popup da extensão:
               </p>
               <div className="flex items-center space-x-2">
                 <input
@@ -909,9 +1261,12 @@ export function ConfiguracoesDashboard() {
                 <button
                   onClick={() => handleCopy(erpUrl, "url")}
                   className="px-2.5 py-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded flex items-center gap-1 transition-colors shadow-2xs"
-                  title="Copiar URL"
                 >
-                  {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-200" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedUrl ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-200" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
                   <span>{copiedUrl ? "Copiado!" : "Copiar"}</span>
                 </button>
               </div>
@@ -934,12 +1289,13 @@ export function ConfiguracoesDashboard() {
               </div>
             </div>
 
-            {/* Cartão 2: Token Bearer */}
             <div className="bg-white border border-[#E2E8F0] rounded p-4 shadow-2xs space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-2">
                   <Key className="w-4 h-4 text-amber-600" />
-                  <span className="text-xs font-bold text-slate-900">Bearer Token / Chave de Acesso</span>
+                  <span className="text-xs font-bold text-slate-900">
+                    Bearer Token / Chave de Acesso
+                  </span>
                 </div>
                 <button
                   onClick={handleRegenerateToken}
@@ -949,7 +1305,7 @@ export function ConfiguracoesDashboard() {
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
-                Copie este token e cole no popup da extensão para autenticação segura. (Em modo local/dev é opcional).
+                Copie este token e cole no popup da extensão para autenticação segura.
               </p>
               <div className="flex items-center space-x-2">
                 <input
@@ -961,23 +1317,24 @@ export function ConfiguracoesDashboard() {
                 <button
                   onClick={() => setShowToken(!showToken)}
                   className="p-1.5 border border-slate-300 rounded text-slate-500 hover:text-slate-800 hover:bg-slate-100"
-                  title={showToken ? "Ocultar" : "Mostrar"}
                 >
                   {showToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
                 <button
                   onClick={() => handleCopy(apiToken, "token")}
                   className="px-2.5 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded flex items-center gap-1 transition-colors"
-                  title="Copiar Token"
                 >
-                  {copiedToken ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedToken ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
                   <span>{copiedToken ? "Copiado!" : "Copiar"}</span>
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Guia Visual de Instalação e Pareamento da Extensão */}
           <div className="bg-white border border-[#E2E8F0] rounded p-4 shadow-2xs space-y-3">
             <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
               <Terminal className="w-4 h-4 text-slate-600" />
@@ -991,7 +1348,8 @@ export function ConfiguracoesDashboard() {
                 </div>
                 <div className="text-xs font-bold text-slate-800">Baixar Arquivo .ZIP</div>
                 <p className="text-[11px] text-slate-500">
-                  Clique em <strong>Baixar Extensão (.ZIP)</strong> acima para salvar <code>erp-marketplaces-extension.zip</code> neste computador.
+                  Clique em <strong>Baixar Extensão (.ZIP)</strong> acima para salvar{" "}
+                  <code>erp-marketplaces-extension.zip</code> neste computador.
                 </p>
               </div>
 
@@ -1001,7 +1359,8 @@ export function ConfiguracoesDashboard() {
                 </div>
                 <div className="text-xs font-bold text-slate-800">Extrair Pasta</div>
                 <p className="text-[11px] text-slate-500">
-                  Clique com botão direito no arquivo baixado e selecione <strong>Extrair tudo...</strong> para uma pasta de sua escolha (ex: Documentos).
+                  Clique com botão direito no arquivo baixado e selecione{" "}
+                  <strong>Extrair tudo...</strong> para uma pasta de sua escolha.
                 </p>
               </div>
 
@@ -1011,7 +1370,8 @@ export function ConfiguracoesDashboard() {
                 </div>
                 <div className="text-xs font-bold text-slate-800">Modo Desenvolvedor</div>
                 <p className="text-[11px] text-slate-500">
-                  No Chrome, acesse <code>chrome://extensions/</code> e marque a chave <strong>Modo do desenvolvedor</strong> no topo direito.
+                  No Chrome, acesse <code>chrome://extensions/</code> e marque{" "}
+                  <strong>Modo do desenvolvedor</strong>.
                 </p>
               </div>
 
@@ -1021,7 +1381,7 @@ export function ConfiguracoesDashboard() {
                 </div>
                 <div className="text-xs font-bold text-slate-800">Carregar sem Compactação</div>
                 <p className="text-[11px] text-slate-500">
-                  Clique em <strong>Carregar sem compactação</strong> e selecione a pasta extraída no Passo 2. A extensão estará pronta e conectada!
+                  Clique em <strong>Carregar sem compactação</strong> e selecione a pasta extraída.
                 </p>
               </div>
             </div>
@@ -1034,9 +1394,12 @@ export function ConfiguracoesDashboard() {
         <div className="bg-white border border-[#E2E8F0] rounded p-5 shadow-2xs space-y-4">
           <div className="flex items-center justify-between border-b border-slate-200 pb-3">
             <div>
-              <h3 className="text-xs font-bold text-slate-900">Regras Globais de Reprecificação Automática</h3>
+              <h3 className="text-xs font-bold text-slate-900">
+                Regras Globais de Reprecificação Automática
+              </h3>
               <p className="text-[11px] text-slate-500">
-                Defina como o motor de reprecificação deve se comportar quando o concorrente alterar o preço no Mercado Livre ou Shopee.
+                Defina como o motor de reprecificação deve se comportar quando o concorrente alterar
+                o preço no Mercado Livre ou Shopee.
               </p>
             </div>
             <button
@@ -1056,7 +1419,6 @@ export function ConfiguracoesDashboard() {
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            {/* Estratégia Principal */}
             <div className="space-y-3">
               <div>
                 <label className="font-semibold text-slate-800 block mb-1">
@@ -1072,7 +1434,9 @@ export function ConfiguracoesDashboard() {
                       onChange={(e) => setRepriceStrategy(e.target.value)}
                     />
                     <div>
-                      <span className="font-semibold text-slate-800">Cobrir Menor Preço (Garantir Buybox)</span>
+                      <span className="font-semibold text-slate-800">
+                        Cobrir Menor Preço (Garantir Buybox)
+                      </span>
                       <p className="text-[10px] text-slate-500">
                         Abaixa o seu preço para ficar ligeiramente menor que o concorrente.
                       </p>
@@ -1088,7 +1452,9 @@ export function ConfiguracoesDashboard() {
                       onChange={(e) => setRepriceStrategy(e.target.value)}
                     />
                     <div>
-                      <span className="font-semibold text-slate-800">Igualar Menor Preço (Empate de Mercado)</span>
+                      <span className="font-semibold text-slate-800">
+                        Igualar Menor Preço (Empate de Mercado)
+                      </span>
                       <p className="text-[10px] text-slate-500">
                         Equipara o valor exato do menor concorrente sem guerra de centavos.
                       </p>
@@ -1115,7 +1481,6 @@ export function ConfiguracoesDashboard() {
               </div>
             </div>
 
-            {/* Travas de Segurança (Stop-Loss de Margem) */}
             <div className="space-y-3 bg-slate-50 p-3 rounded border border-slate-200">
               <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-emerald-600" />
@@ -1134,9 +1499,6 @@ export function ConfiguracoesDashboard() {
                     className="w-24 bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs text-slate-800 font-semibold"
                   />
                   <span className="text-slate-600 font-bold">%</span>
-                  <span className="text-[11px] text-slate-500">
-                    O sistema nunca abaixará o preço se a margem ficar menor que este percentual.
-                  </span>
                 </div>
               </div>
 
@@ -1149,7 +1511,8 @@ export function ConfiguracoesDashboard() {
                     className="rounded border-slate-300"
                   />
                   <span className="font-semibold text-slate-800 text-xs">
-                    Bloquear reprecificação automática se concorrente estiver abaixo do Preço de Custo
+                    Bloquear reprecificação automática se concorrente estiver abaixo do Preço de
+                    Custo
                   </span>
                 </label>
               </div>
@@ -1163,7 +1526,9 @@ export function ConfiguracoesDashboard() {
                     onChange={(e) => setAutoRepriceML(e.target.checked)}
                     className="rounded border-slate-300"
                   />
-                  <span className="text-xs text-slate-800">Ativar Reprecificação Automática no Mercado Livre</span>
+                  <span className="text-xs text-slate-800">
+                    Ativar Reprecificação Automática no Mercado Livre
+                  </span>
                 </label>
                 <label className="flex items-center space-x-2 cursor-pointer">
                   <input
@@ -1172,7 +1537,9 @@ export function ConfiguracoesDashboard() {
                     onChange={(e) => setAutoRepriceShopee(e.target.checked)}
                     className="rounded border-slate-300"
                   />
-                  <span className="text-xs text-slate-800">Ativar Reprecificação Automática na Shopee</span>
+                  <span className="text-xs text-slate-800">
+                    Ativar Reprecificação Automática na Shopee
+                  </span>
                 </label>
               </div>
             </div>
@@ -1184,31 +1551,49 @@ export function ConfiguracoesDashboard() {
       {activeTab === "database" && (
         <div className="bg-white border border-[#E2E8F0] rounded p-4 shadow-2xs space-y-4">
           <div>
-            <h3 className="text-xs font-bold text-slate-900">Infraestrutura & Banco de Dados (Supabase)</h3>
+            <h3 className="text-xs font-bold text-slate-900">
+              Infraestrutura & Banco de Dados (Supabase)
+            </h3>
             <p className="text-[11px] text-slate-500">
-              Gerenciamento de conexões, WebSocket Realtime e tabelas de inteligência competitiva.
+              Gerenciamento de conexões, WebSocket Realtime e tabelas multi-loja.
             </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             <div className="border border-slate-200 rounded p-3 space-y-2">
-              <div className="font-semibold text-slate-800">Tabelas de Inteligência:</div>
+              <div className="font-semibold text-slate-800">Tabelas Principais Multi-Loja:</div>
               <ul className="space-y-1 text-[11px] text-slate-600">
                 <li className="flex items-center justify-between">
-                  <span><code>competitor_listings</code> (Anúncios concorrentes)</span>
-                  <span className="text-emerald-700 font-bold bg-emerald-50 px-1.5 rounded">Ativo</span>
+                  <span>
+                    <code>ml_sales_orders</code> (Pedidos Mercado Livre - Preservada)
+                  </span>
+                  <span className="text-emerald-700 font-bold bg-emerald-50 px-1.5 rounded">
+                    Ativo
+                  </span>
                 </li>
                 <li className="flex items-center justify-between">
-                  <span><code>listing_matches</code> (Pareamento 1:N de concorrentes)</span>
-                  <span className="text-emerald-700 font-bold bg-emerald-50 px-1.5 rounded">Ativo</span>
+                  <span>
+                    <code>shopee_sales_orders</code> (Pedidos Shopee Isolados)
+                  </span>
+                  <span className="text-emerald-700 font-bold bg-emerald-50 px-1.5 rounded">
+                    Ativo
+                  </span>
                 </li>
                 <li className="flex items-center justify-between">
-                  <span><code>price_history</code> (Histórico temporal de preços)</span>
-                  <span className="text-emerald-700 font-bold bg-emerald-50 px-1.5 rounded">Ativo</span>
+                  <span>
+                    <code>my_listings</code> (Catálogo Multi-Loja ML & Shopee)
+                  </span>
+                  <span className="text-emerald-700 font-bold bg-emerald-50 px-1.5 rounded">
+                    Ativo
+                  </span>
                 </li>
                 <li className="flex items-center justify-between">
-                  <span><code>my_listings</code> (Catálogo próprio integrado)</span>
-                  <span className="text-emerald-700 font-bold bg-emerald-50 px-1.5 rounded">Ativo</span>
+                  <span>
+                    <code>marketplace_integrations</code> (Credenciais AES-256)
+                  </span>
+                  <span className="text-emerald-700 font-bold bg-emerald-50 px-1.5 rounded">
+                    Ativo
+                  </span>
                 </li>
               </ul>
             </div>
@@ -1216,16 +1601,24 @@ export function ConfiguracoesDashboard() {
             <div className="border border-slate-200 rounded p-3 space-y-2">
               <div className="font-semibold text-slate-800">Supabase Realtime (WebSockets):</div>
               <p className="text-[11px] text-slate-500">
-                Dispara eventos instantâneos quando o preço do concorrente cai, atualizando a tela sem recarregar a página e gerando animação flash amarela.
+                Escuta alterações em tempo real em pedidos e concorrentes, atualizando os painéis
+                sem recarregar a página.
               </p>
               <div className="p-2 bg-emerald-50 border border-emerald-200 rounded flex items-center gap-2 text-emerald-800 text-[11px] font-semibold">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                <span>Canal Postgres changes: public.competitor_listings (Escutando)</span>
+                <span>Realtime Multi-Loja Ativo</span>
               </div>
             </div>
           </div>
         </div>
       )}
+
+      <ShopeeImportModal
+        open={Boolean(importModalSellerId)}
+        onClose={() => setImportModalSellerId(null)}
+        shopeeAccounts={shopeeAccounts}
+        defaultSellerId={importModalSellerId}
+      />
     </div>
   );
 }

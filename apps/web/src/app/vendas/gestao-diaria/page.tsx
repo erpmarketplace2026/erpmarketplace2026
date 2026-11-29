@@ -59,6 +59,10 @@ import {
   markSalesSyncedNow,
   useRealtimeSalesOrders,
 } from "@/hooks/useRealtimeSalesOrders";
+import { useStoreScope, type StoreScopeAccount } from "@/hooks/useStoreScope";
+import { StoreScopeBar } from "@/components/stores/StoreScopeBar";
+import { ShopeeImportModal } from "@/components/shopee/ShopeeImportModal";
+import { FileSpreadsheet } from "lucide-react";
 
 type DatePreset =
   | QuickDatePreset
@@ -161,15 +165,46 @@ export default function GestaoDiariaVendasPage() {
 
   const [sellerFilter, setSellerFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [storeFilter, setStoreFilter] = useState<string>("all");
   const [searchInput, setSearchInput] = useState<string>("");
   const [debouncedQuery, setDebouncedQuery] = useState<string>("");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeSubTab, setActiveSubTab] = useState<SubTab>("operational");
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [shopeeImportOpen, setShopeeImportOpen] = useState<boolean>(false);
 
   const [data, setData] = useState<MlSalesDashboardResponse>(EMPTY_DASHBOARD);
+
+  const storeScopeAccounts: StoreScopeAccount[] = useMemo(
+    () =>
+      data.accounts.map((acc) => ({
+        id: acc.id,
+        platform: acc.platform || "mercadolivre",
+        store_key: acc.store_key || `${acc.platform || "mercadolivre"}:${acc.seller_id}`,
+        seller_id: acc.seller_id,
+        account_name: acc.account_name,
+        status: acc.status,
+      })),
+    [data.accounts]
+  );
+
+  const { selectedStore: storeFilter, setSelectedStore: setStoreFilter } =
+    useStoreScope(storeScopeAccounts);
+
+  const activeStoreAccount = useMemo(
+    () =>
+      storeFilter === "all"
+        ? null
+        : storeScopeAccounts.find(
+            (s) => s.store_key === storeFilter || s.account_name === storeFilter
+          ) ?? null,
+    [storeFilter, storeScopeAccounts]
+  );
+
+  const shopeeAccounts = useMemo(
+    () => storeScopeAccounts.filter((s) => s.platform === "shopee"),
+    [storeScopeAccounts]
+  );
   const [loading, setLoading] = useState<boolean>(true);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{
@@ -355,6 +390,7 @@ export default function GestaoDiariaVendasPage() {
           from: isAllSales ? undefined : fromDate || todayBr,
           to: isAllSales ? undefined : toDate || todayBr,
           allSales: isAllSales,
+          store: storeFilter,
           analysisMode,
           reconcileShippingDates: true,
         }),
@@ -570,15 +606,26 @@ export default function GestaoDiariaVendasPage() {
 
       <main className="p-4 flex-1 pb-24">
         <div className="max-w-[1680px] mx-auto space-y-3.5">
+          {/* Barra Fixa Multi-Loja (Lembra última seleção + Isolamento Estrito ou Visão Consolidada) */}
+          <StoreScopeBar
+            stores={storeScopeAccounts}
+            selectedStore={storeFilter}
+            onSelectStore={setStoreFilter}
+            countsByStoreKey={data.countsByStoreKey}
+            totalConsolidatedCount={data.totalAllStoresOrdersCount}
+            unitLabel="vendas"
+          />
+
           {/* Cabeçalho Principal + Botões de Ação */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base font-black text-slate-900 tracking-tight">
                   Gestão de Vendas & Repasse por Vendedor
+                  {activeStoreAccount ? ` — ${activeStoreAccount.account_name}` : " — Todas as Lojas"}
                 </h1>
                 <span className="px-2 py-0.5 rounded-xs bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-mono font-bold">
-                  ML API READ-ONLY (GET)
+                  MULTI-LOJA READ-ONLY
                 </span>
                 <span
                   title={
@@ -625,6 +672,18 @@ export default function GestaoDiariaVendasPage() {
                 Gerenciar Vendedores, Cores & Custos
               </button>
 
+              {shopeeAccounts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShopeeImportOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-[#EE4D2D] hover:bg-[#D73211] text-white text-xs font-bold transition-colors shadow-2xs"
+                  title="Importar planilha .xlsx ou .csv de Meus Pedidos exportada da Central do Vendedor Shopee"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Importar Pedidos Shopee
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={syncing || autoSyncing}
@@ -636,7 +695,11 @@ export default function GestaoDiariaVendasPage() {
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
                 )}
-                {syncing ? "Sincronizando Período..." : "Forçar Sincronização ML"}
+                {syncing
+                  ? "Sincronizando Período..."
+                  : activeStoreAccount
+                  ? `Sincronizar ${activeStoreAccount.account_name}`
+                  : "Sincronizar Todas as Lojas"}
               </button>
             </div>
           </div>
@@ -818,21 +881,21 @@ export default function GestaoDiariaVendasPage() {
                 </button>
               </div>
 
-              {/* Filtro de Status, Loja ML e Busca */}
+              {/* Filtro de Status, Loja e Busca */}
               <div className="flex flex-wrap items-center gap-2">
-                {data.stores.length > 1 && (
+                {storeScopeAccounts.length > 0 && (
                   <div className="flex items-center gap-1">
                     <Store className="w-3.5 h-3.5 text-slate-400" />
                     <select
-                      aria-label="Filtrar por loja Mercado Livre"
+                      aria-label="Filtrar por loja"
                       value={storeFilter}
                       onChange={(e) => setStoreFilter(e.target.value)}
                       className="px-2 py-1 border border-slate-300 rounded-xs text-[11px] font-semibold text-slate-700 bg-white"
                     >
-                      <option value="all">Todas as Lojas ML</option>
-                      {data.stores.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
+                      <option value="all">Todas as Lojas ({storeScopeAccounts.length})</option>
+                      {storeScopeAccounts.map((st) => (
+                        <option key={st.store_key} value={st.store_key}>
+                          [{st.platform === "shopee" ? "Shopee" : "ML"}] {st.account_name}
                         </option>
                       ))}
                     </select>
@@ -1488,6 +1551,19 @@ export default function GestaoDiariaVendasPage() {
         templates={data.templates}
         onClose={() => setDrawerOpen(false)}
         onRefresh={() => loadDashboard({ silent: true })}
+      />
+
+      <ShopeeImportModal
+        open={shopeeImportOpen}
+        onClose={() => setShopeeImportOpen(false)}
+        shopeeAccounts={shopeeAccounts}
+        defaultSellerId={
+          activeStoreAccount?.platform === "shopee"
+            ? activeStoreAccount.seller_id
+            : shopeeAccounts[0]?.seller_id || null
+        }
+        defaultReportType="orders"
+        onImported={() => loadDashboard({ silent: true })}
       />
     </>
   );

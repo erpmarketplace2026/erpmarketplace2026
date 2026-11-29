@@ -96,7 +96,7 @@ export function DailySalesTable({
   } | null>(null);
   const [erpLinkModalState, setErpLinkModalState] = useState<{
     initialListing: {
-      platform: "mercadolivre";
+      platform: "mercadolivre" | "shopee";
       external_listing_id: string;
       listing_sku?: string | null;
       listing_title?: string | null;
@@ -690,18 +690,28 @@ export function DailySalesTable({
                       </div>
                     )}
 
-                    <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                    <div className="text-[10px] font-mono text-slate-500 mt-0.5 flex flex-wrap items-center gap-1">
                       <span
                         className="font-semibold text-slate-700"
                         title={
-                          order.ml_pack_id
+                          order.platform === "shopee"
+                            ? `Código do Pedido Shopee: #${getOfficialMlSaleCode(order)}`
+                            : order.ml_pack_id
                             ? `Código Oficial da Venda no ML: #${order.ml_pack_id} · Subpedido API: #${order.ml_order_id}`
                             : `Código Oficial da Venda no ML: #${order.ml_order_id}`
                         }
                       >
                         #{getOfficialMlSaleCode(order)}
-                      </span>{" "}
-                      · {order.store_name}
+                      </span>
+                      <span
+                        className={`px-1 py-0.2 rounded-xs font-sans font-bold text-[9.5px] border ${
+                          order.platform === "shopee"
+                            ? "bg-orange-50 text-[#EE4D2D] border-orange-200"
+                            : "bg-amber-50/80 text-amber-950 border-amber-200"
+                        }`}
+                      >
+                        {order.platform === "shopee" ? "Shopee" : "ML"} · {order.store_name}
+                      </span>
                     </div>
 
                     <div className="mt-1 flex flex-wrap items-center gap-1">
@@ -824,7 +834,7 @@ export function DailySalesTable({
                               onLinkClick={() =>
                                 setErpLinkModalState({
                                   initialListing: {
-                                    platform: "mercadolivre",
+                                    platform: order.platform === "shopee" ? "shopee" : "mercadolivre",
                                     external_listing_id: order.mlb_id,
                                     listing_sku: order.sku || null,
                                     listing_title: order.product_title,

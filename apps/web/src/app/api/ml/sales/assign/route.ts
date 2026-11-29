@@ -157,6 +157,21 @@ export async function PATCH(request: NextRequest) {
       } else {
         updatedOrders = primaryRes.data ?? [];
       }
+
+      // Atualiza também pedidos selecionados que pertençam à tabela `shopee_sales_orders`
+      const matchedMlIds = new Set(
+        (updatedOrders as Array<{ id?: string }>).map((r) => String(r.id || ""))
+      );
+      const remainingIds = orderIds.filter((id) => !matchedMlIds.has(id));
+      if (remainingIds.length > 0) {
+        const shopeeRes = await applyTenantFilter(
+          admin.from("shopee_sales_orders").update(updateFields).in("id", remainingIds).select("*"),
+          ctx
+        );
+        if (!shopeeRes.error && shopeeRes.data) {
+          updatedOrders = [...updatedOrders, ...shopeeRes.data];
+        }
+      }
     }
 
     let savedTemplate = null;

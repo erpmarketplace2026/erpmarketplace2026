@@ -21,6 +21,8 @@ import type {
   MarketplacePlatform,
 } from "@crm/types";
 import { ComparativeTable } from "./ComparativeTable";
+import { useStoreScope, type StoreScopeAccount } from "@/hooks/useStoreScope";
+import { StoreScopeBar } from "@/components/stores/StoreScopeBar";
 
 type SyncScopeOption = "monitored" | "all";
 
@@ -54,6 +56,8 @@ function formatLastSyncLabel(isoDate: string | null): string {
 
 export function BiDashboard() {
   const [activePlatform, setActivePlatform] = useState<MarketplacePlatform>("mercadolivre");
+  const [stores, setStores] = useState<StoreScopeAccount[]>([]);
+  const { selectedStore, setSelectedStore } = useStoreScope(stores);
   const [data, setData] = useState<BiComparativeResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [search, setSearch] = useState<string>("");
@@ -68,6 +72,46 @@ export function BiDashboard() {
   const [extensionActive, setExtensionActive] = useState<boolean>(false);
   const [highlightedIds, setHighlightedIds] = useState<Record<string, boolean>>({});
   const highlightTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  useEffect(() => {
+    fetch("/api/integrations", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (Array.isArray(json?.all)) {
+          setStores(
+            json.all.map((a: any) => ({
+              id: String(a.id),
+              platform: a.platform,
+              store_key: a.store_key || `${a.platform}:${a.seller_id}`,
+              seller_id: String(a.seller_id),
+              account_name: String(a.account_name),
+              status: a.status,
+            }))
+          );
+        }
+      })
+      .catch(() => null);
+  }, []);
+
+  useEffect(() => {
+    if (selectedStore.startsWith("mercadolivre:") && activePlatform !== "mercadolivre") {
+      setActivePlatform("mercadolivre");
+    } else if (selectedStore.startsWith("shopee:") && activePlatform !== "shopee") {
+      setActivePlatform("shopee");
+    }
+  }, [selectedStore, activePlatform]);
+
+  const handleSelectStoreInBi = useCallback(
+    (nextKey: string) => {
+      setSelectedStore(nextKey);
+      if (nextKey.startsWith("mercadolivre:")) {
+        setActivePlatform("mercadolivre");
+      } else if (nextKey.startsWith("shopee:")) {
+        setActivePlatform("shopee");
+      }
+    },
+    [setSelectedStore]
+  );
 
   // Detecta presença da extensão Chrome apenas localmente no DOM (zero rede)
   useEffect(() => {
@@ -116,9 +160,25 @@ export function BiDashboard() {
     setLoading(true);
     setLoadError(null);
     try {
+      const effectivePlatform: MarketplacePlatform = selectedStore.startsWith("shopee:")
+        ? "shopee"
+        : selectedStore.startsWith("mercadolivre:")
+        ? "mercadolivre"
+        : activePlatform;
+
+      const selectedSellerId =
+        selectedStore.startsWith("mercadolivre:")
+          ? selectedStore.slice("mercadolivre:".length)
+          : selectedStore.startsWith("shopee:")
+          ? selectedStore.slice("shopee:".length)
+          : null;
+
       const params = new URLSearchParams();
-      params.set("platform", activePlatform);
+      params.set("platform", effectivePlatform);
       params.set("status", "all");
+      if (selectedSellerId) {
+        params.set("sellerId", selectedSellerId);
+      }
 
       const res = await fetch(`/api/bi/comparative?${params.toString()}`, {
         cache: "no-store",
@@ -134,7 +194,7 @@ export function BiDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [activePlatform]);
+  }, [activePlatform, selectedStore]);
 
   useEffect(() => {
     fetchData();
@@ -617,12 +677,24 @@ export function BiDashboard() {
 
   return (
     <div className="space-y-4">
+      {stores.length > 0 && (
+        <StoreScopeBar
+          stores={stores}
+          selectedStore={selectedStore}
+          onSelectStore={handleSelectStoreInBi}
+          unitLabel="anúncios"
+        />
+      )}
+
       {/* Barra Superior: Seleção de Canal + Central de Atualização Manual Sob Demanda */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[#E2E8F0] pb-2">
         <div className="flex items-center space-x-1">
           <button
             type="button"
-            onClick={() => setActivePlatform("mercadolivre")}
+            onClick={() => {
+              if (selectedStore.startsWith("shopee:")) setSelectedStore("all");
+              setActivePlatform("mercadolivre");
+            }}
             className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center space-x-2 transition-colors cursor-pointer ${
               activePlatform === "mercadolivre"
                 ? "border-sky-600 text-sky-700 bg-white rounded-t"
@@ -638,7 +710,10 @@ export function BiDashboard() {
 
           <button
             type="button"
-            onClick={() => setActivePlatform("shopee")}
+            onClick={() => {
+              if (selectedStore.startsWith("mercadolivre:")) setSelectedStore("all");
+              setActivePlatform("shopee");
+            }}
             className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center space-x-2 transition-colors cursor-pointer ${
               activePlatform === "shopee"
                 ? "border-[#EE4D2D] text-[#EE4D2D] bg-white rounded-t"

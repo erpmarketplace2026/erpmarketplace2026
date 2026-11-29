@@ -12,6 +12,8 @@ import { DashboardFilterBar } from "./DashboardFilterBar";
 import { ActionRadarPanel } from "./ActionRadarPanel";
 import { EvolutionChartCard } from "./EvolutionChartCard";
 import { PortfolioIntelligenceSection } from "./PortfolioIntelligenceSection";
+import { useStoreScope } from "@/hooks/useStoreScope";
+import { StoreScopeBar } from "@/components/stores/StoreScopeBar";
 
 const CLIENT_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutos no navegador (zero requests ao trocar de aba)
 const CLIENT_CACHE_PREFIX = "erp_exec_dash_v2:";
@@ -81,9 +83,9 @@ export function ExecutiveDashboardClient() {
   const [preset, setPreset] = useState<DashboardPeriodPreset>("last30");
   const [fromDate, setFromDate] = useState<string>(initialRange.from);
   const [toDate, setToDate] = useState<string>(initialRange.to);
-  const [selectedStore, setSelectedStore] = useState<string>("all");
 
   const [data, setData] = useState<ExecutiveDashboardResponse | null>(null);
+  const { selectedStore, setSelectedStore } = useStoreScope(data?.storeAccounts);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [cacheSource, setCacheSource] = useState<"browser" | "server" | "fresh">("fresh");
@@ -164,6 +166,14 @@ export function ExecutiveDashboardClient() {
 
   return (
     <div className="max-w-[1600px] mx-auto space-y-4">
+      {data?.storeAccounts && data.storeAccounts.length > 0 && (
+        <StoreScopeBar
+          stores={data.storeAccounts}
+          selectedStore={selectedStore}
+          onSelectStore={setSelectedStore}
+        />
+      )}
+
       {/* Cabeçalho Executivo */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -201,6 +211,7 @@ export function ExecutiveDashboardClient() {
         prevFromDate={data?.period.prevFrom}
         prevToDate={data?.period.prevTo}
         stores={data?.stores ?? []}
+        storeAccounts={data?.storeAccounts}
         selectedStore={selectedStore}
         loading={loading}
         cacheInfo={

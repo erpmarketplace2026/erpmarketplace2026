@@ -18,6 +18,7 @@ export async function GET(req: NextRequest) {
     const platform = (searchParams.get("platform") || "mercadolivre") as MarketplacePlatform;
     const search = searchParams.get("search") || "";
     const statusFilter = searchParams.get("status") || "all";
+    const sellerId = searchParams.get("sellerId")?.trim() || null;
 
     const supabase = createSupabaseAdminClient();
     const responseData = await buildComparativeResponseFromDb(supabase, {
@@ -25,6 +26,7 @@ export async function GET(req: NextRequest) {
       search,
       statusFilter,
       userId: ctx.userId,
+      sellerId,
     });
 
     return NextResponse.json(responseData, {

@@ -42,7 +42,8 @@ function sortDbSaleOptions(options: MlSaleOptionDbRow[]): MlSaleOptionDbRow[] {
 export function buildHierarchyFromNormalizedTables(
   families: MlFamilyDbRow[],
   variations: MlVariationDbRow[],
-  saleOptions: MlSaleOptionDbRow[]
+  saleOptions: MlSaleOptionDbRow[],
+  accountNameBySellerId?: Map<string, string>
 ): { families: GroupedFamilyProduct[]; kpis: MlCatalogKpis } {
   const optionsByVariation = new Map<string, MlSaleOptionDbRow[]>();
   for (const opt of saleOptions) {
@@ -263,10 +264,18 @@ export function buildHierarchyFromNormalizedTables(
       ? "ml_full"
       : allOptions[0]?.shippingType || "padrao";
 
+    const sellerIdStr = String(family.seller_id || "").trim();
+    const resolvedStoreName =
+      (sellerIdStr && accountNameBySellerId?.get(sellerIdStr)) || "Mercado Livre";
+
     familyProducts.push({
-      groupKey: family.family_id,
+      groupKey: `${sellerIdStr}:${family.family_id}`,
       familyId: family.family_id.replace(/^LEGACY_/i, ""),
       isOfficialFamilyId: family.is_official_family_id,
+      platform: "mercadolivre",
+      sellerId: sellerIdStr || null,
+      storeKey: sellerIdStr ? `mercadolivre:${sellerIdStr}` : undefined,
+      storeName: resolvedStoreName,
       familyTitle: family.title,
       primarySku,
       thumbnail: distinctThumbs[0] || null,

@@ -89,6 +89,23 @@ export async function PATCH(
       ).single();
     }
 
+    // Se o UUID pertencer a um pedido da Shopee (`shopee_sales_orders`), atualiza lá sem tocar em `ml_sales_orders`
+    if (updateRes.error && updateRes.error.code === "PGRST116") {
+      updateRes = await applyTenantFilter(
+        admin
+          .from("shopee_sales_orders")
+          .update({
+            ...baseCosts,
+            cost_snapshot_locked: true,
+            cost_snapshot_locked_at: nowIso,
+            cost_snapshot_source: "manual",
+          })
+          .eq("id", orderId)
+          .select("*"),
+        ctx
+      ).single();
+    }
+
     const { data: updated, error } = updateRes;
     if (error || !updated) {
       throw new Error(error?.message || "Pedido não encontrado para atualizar custos.");

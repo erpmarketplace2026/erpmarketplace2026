@@ -124,6 +124,9 @@ export interface MlSaleOrder {
   id: string;
   organization_id: string | null;
   user_id: string | null;
+  platform?: "mercadolivre" | "shopee";
+  store_key?: string | null;
+  external_order_code?: string | null;
   ml_order_id: number;
   ml_pack_id: number | null;
   ml_shipment_id: number | null;
@@ -241,6 +244,8 @@ export interface DailyClosingRow {
 
 export interface MlConnectedAccountOption {
   id: string;
+  platform?: "mercadolivre" | "shopee";
+  store_key?: string;
   seller_id: string;
   account_name: string;
   status: "online" | "expired" | "reauth_required";
@@ -256,6 +261,8 @@ export interface MlSalesDashboardResponse {
   availableYears?: number[];
   pendingShipmentCount?: number;
   backfillMissingShippedAtCount?: number;
+  countsByStoreKey?: Record<string, number>;
+  totalAllStoresOrdersCount?: number;
   orders: MlSaleOrder[];
   sellers: Seller[];
   templates: ProductCostTemplate[];

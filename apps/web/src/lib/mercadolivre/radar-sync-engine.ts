@@ -629,9 +629,10 @@ export async function buildComparativeResponseFromDb(
     search?: string;
     statusFilter?: string;
     userId?: string | null;
+    sellerId?: string | null;
   }
 ): Promise<BiComparativeResponse> {
-  const { platform, search = "", statusFilter = "all", userId } = params;
+  const { platform, search = "", statusFilter = "all", userId, sellerId } = params;
 
   let myListingsQuery = supabase
     .from("my_listings")
@@ -686,8 +687,24 @@ export async function buildComparativeResponseFromDb(
     throw new Error(dbError?.message || "Falha ao consultar dados do Radar Comparativo.");
   }
 
+  const allOwnRows = myListingsRes.data || [];
+  let scopedOwnRows = allOwnRows;
+  if (sellerId) {
+    const hasAnyTagged = allOwnRows.some((r: DbRow) => {
+      const s = r.seller_id || (r.raw_data && r.raw_data.seller_id);
+      return Boolean(s && String(s).trim() !== "");
+    });
+    scopedOwnRows = allOwnRows.filter((r: DbRow) => {
+      const rowSeller = String(
+        r.seller_id || (r.raw_data && r.raw_data.seller_id) || ""
+      ).trim();
+      if (rowSeller) return rowSeller === sellerId;
+      return !hasAnyTagged;
+    });
+  }
+
   const matchedIds = new Set<string>();
-  const listingGroups = (myListingsRes.data || []).map((item) =>
+  const listingGroups = scopedOwnRows.map((item) =>
     buildMyListingGroup(item, matchedIds)
   );
   const radarGroups = (competitorsRes.data || [])

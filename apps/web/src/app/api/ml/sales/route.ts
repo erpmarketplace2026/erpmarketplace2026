@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth/context";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
-import { getMarketplaceIntegrations } from "@/lib/services/marketplaceIntegrations";
+import {
+  buildCanonicalStoreKey,
+  getMarketplaceIntegrations,
+  matchesStoreFilter,
+  type MarketplaceAccountInfo,
+} from "@/lib/services/marketplaceIntegrations";
 import {
   computeReturnsAndCancellationsAnalytics,
   computeSalesDashboardAnalytics,
@@ -29,16 +34,58 @@ export const revalidate = 0;
 const SUPABASE_PAGE_SIZE = 1000;
 const MAX_FETCH_ROWS = 20000;
 
-function normalizeOrderRow(row: Record<string, unknown>): MlSaleOrder {
+function resolveOrderStoreInfo(
+  platform: "mercadolivre" | "shopee",
+  sellerId: string | null,
+  rawStoreName: string,
+  integrations: MarketplaceAccountInfo[]
+): { storeKey: string | null; storeName: string } {
+  if (sellerId) {
+    const key = buildCanonicalStoreKey(platform, sellerId);
+    const acc = integrations.find((a) => a.store_key === key);
+    return {
+      storeKey: key,
+      storeName: acc?.account_name || rawStoreName,
+    };
+  }
+  const byName = integrations.find(
+    (a) => a.platform === platform && a.account_name === rawStoreName
+  );
+  if (byName) {
+    return { storeKey: byName.store_key, storeName: byName.account_name };
+  }
+  const samePlat = integrations.filter((a) => a.platform === platform);
+  if (samePlat.length === 1) {
+    return { storeKey: samePlat[0].store_key, storeName: rawStoreName || samePlat[0].account_name };
+  }
+  return { storeKey: null, storeName: rawStoreName };
+}
+
+function normalizeMlOrderRow(
+  row: Record<string, unknown>,
+  integrations: MarketplaceAccountInfo[]
+): MlSaleOrder {
+  const sellerId = row.ml_seller_id ? String(row.ml_seller_id) : null;
+  const fallbackName = String(row.store_name || "Mercado Livre");
+  const { storeKey, storeName } = resolveOrderStoreInfo(
+    "mercadolivre",
+    sellerId,
+    fallbackName,
+    integrations
+  );
+
   return {
     id: String(row.id),
     organization_id: row.organization_id ? String(row.organization_id) : null,
     user_id: row.user_id ? String(row.user_id) : null,
+    platform: "mercadolivre",
+    store_key: storeKey,
+    external_order_code: null,
     ml_order_id: Number(row.ml_order_id),
     ml_pack_id: row.ml_pack_id != null ? Number(row.ml_pack_id) : null,
     ml_shipment_id: row.ml_shipment_id != null ? Number(row.ml_shipment_id) : null,
-    ml_seller_id: row.ml_seller_id ? String(row.ml_seller_id) : null,
-    store_name: String(row.store_name || "Mercado Livre"),
+    ml_seller_id: sellerId,
+    store_name: storeName,
     order_date: String(row.order_date),
     shipping_deadline: row.shipping_deadline ? String(row.shipping_deadline) : null,
     shipped_at: row.shipped_at ? String(row.shipped_at) : null,
@@ -74,6 +121,85 @@ function normalizeOrderRow(row: Record<string, unknown>): MlSaleOrder {
     mp_net_released: Number(row.mp_net_released || 0),
     mp_release_date: row.mp_release_date ? String(row.mp_release_date) : null,
     mp_release_status: row.mp_release_status ? String(row.mp_release_status) : null,
+    tax_pct: Number(row.tax_pct || 0),
+    tax_amount: Number(row.tax_amount || 0),
+    cost_material: Number(row.cost_material || 0),
+    cost_packaging: Number(row.cost_packaging || 0),
+    cost_logistics: Number(row.cost_logistics || 0),
+    cost_printing: Number(row.cost_printing || 0),
+    cost_accessories_kit: Number(row.cost_accessories_kit || 0),
+    seller_transfer_profit: Number(row.seller_transfer_profit || 0),
+    net_operational_profit: Number(row.net_operational_profit || 0),
+    created_at: String(row.created_at),
+    updated_at: String(row.updated_at),
+  };
+}
+
+function normalizeShopeeOrderRow(
+  row: Record<string, unknown>,
+  integrations: MarketplaceAccountInfo[]
+): MlSaleOrder {
+  const shopId = row.shop_id ? String(row.shop_id) : null;
+  const fallbackName = String(row.store_name || "Shopee");
+  const { storeKey, storeName } = resolveOrderStoreInfo(
+    "shopee",
+    shopId,
+    fallbackName,
+    integrations
+  );
+  const orderSn = String(row.order_sn || "");
+  let numericSyntheticId = 0;
+  for (let i = 0; i < orderSn.length; i++) {
+    numericSyntheticId = (numericSyntheticId * 31 + orderSn.charCodeAt(i)) % 900000000;
+  }
+
+  return {
+    id: String(row.id),
+    organization_id: row.organization_id ? String(row.organization_id) : null,
+    user_id: row.user_id ? String(row.user_id) : null,
+    platform: "shopee",
+    store_key: storeKey,
+    external_order_code: orderSn,
+    ml_order_id: numericSyntheticId,
+    ml_pack_id: null,
+    ml_shipment_id: null,
+    ml_seller_id: shopId,
+    store_name: storeName,
+    order_date: String(row.order_date),
+    shipping_deadline: row.shipping_deadline ? String(row.shipping_deadline) : null,
+    shipped_at: row.shipped_at ? String(row.shipped_at) : null,
+    api_shipped_at: row.api_shipped_at ? String(row.api_shipped_at) : null,
+    shipped_at_manual: Boolean(row.shipped_at_manual),
+    delivered_at: row.delivered_at ? String(row.delivered_at) : null,
+    logistic_type: row.logistic_type ? String(row.logistic_type) : "shopee_xpress",
+    status: (row.status as MlSaleOrder["status"]) || "paid",
+    cancellation_reason: row.cancellation_reason ? String(row.cancellation_reason) : null,
+    mlb_id: String(row.item_id || orderSn),
+    sku: row.sku ? String(row.sku) : null,
+    product_title: String(row.product_title || ""),
+    product_thumbnail: row.product_thumbnail ? String(row.product_thumbnail) : null,
+    permalink: row.permalink ? String(row.permalink) : null,
+    quantity: Number(row.quantity || 1),
+    buyer_name: String(row.buyer_name || "Comprador Shopee"),
+    buyer_document: row.buyer_document ? String(row.buyer_document) : null,
+    is_business_buyer: Boolean(row.is_business_buyer),
+    assigned_seller_id: row.assigned_seller_id ? String(row.assigned_seller_id) : null,
+    verified_at: row.verified_at ? String(row.verified_at) : null,
+    costs_manually_edited: Boolean(row.costs_manually_edited),
+    cost_snapshot_locked: Boolean(row.cost_snapshot_locked),
+    cost_snapshot_locked_at: row.cost_snapshot_locked_at ? String(row.cost_snapshot_locked_at) : null,
+    cost_snapshot_source: row.cost_snapshot_source ? String(row.cost_snapshot_source) : null,
+    cost_lot_summary: Array.isArray(row.cost_lot_summary)
+      ? (row.cost_lot_summary as MlSaleOrder["cost_lot_summary"])
+      : null,
+    gross_sale_amount: Number(row.gross_sale_amount || 0),
+    ml_commission_pct: Number(row.shopee_commission_pct || 0),
+    ml_commission_amount: Number(row.shopee_commission_amount || 0),
+    ml_shipping_cost: Number(row.shopee_shipping_cost || 0),
+    ml_promo_rebate: Number(row.shopee_seller_voucher_rebate || 0),
+    mp_net_released: Number(row.escrow_net_released || 0),
+    mp_release_date: row.escrow_release_date ? String(row.escrow_release_date) : null,
+    mp_release_status: row.escrow_release_status ? String(row.escrow_release_status) : null,
     tax_pct: Number(row.tax_pct || 0),
     tax_amount: Number(row.tax_amount || 0),
     cost_material: Number(row.cost_material || 0),
@@ -126,36 +252,26 @@ async function runPaginatedSelect(
 function getRowShippingSortMs(row: Record<string, unknown>): number {
   const ref =
     (row.shipped_at ? String(row.shipped_at) : "") ||
-    (row.status === "paid" && row.shipping_deadline
-      ? String(row.shipping_deadline)
-      : "") ||
+    (row.status === "paid" && row.shipping_deadline ? String(row.shipping_deadline) : "") ||
     (row.order_date ? String(row.order_date) : "");
   const ms = Date.parse(ref);
   return Number.isNaN(ms) ? 0 : ms;
 }
 
-/**
- * Pagina de 1.000 em 1.000 linhas no PostgREST para garantir que filtros por Mês, Ano
- * e "Todas as Vendas" nunca sejam truncados pelo limite padrão do Supabase.
- *
- * No modo `shipping_date` (Opção 1A):
- * - Traz todas as vendas enviadas dentro do período (`shipped_at` entre `[isoStart, isoEnd]`)
- * - E também todas as vendas ainda sem `shipped_at` realizadas ou com prazo de envio no período,
- *   evitando que vendas não marcadas manualmente desapareçam da tela.
- */
-async function fetchPaginatedOrders(params: {
+async function fetchPaginatedTableOrders(params: {
   admin: ReturnType<typeof createSupabaseAdminClient>;
+  tableName: "ml_sales_orders" | "shopee_sales_orders";
   ctx: NonNullable<Awaited<ReturnType<typeof getAuthContext>>>;
   analysisMode: SalesAnalysisMode;
   isAllPeriod: boolean;
   isoStart: string;
   isoEnd: string;
 }): Promise<PaginatedQueryResult> {
-  const { admin, ctx, analysisMode, isAllPeriod, isoStart, isoEnd } = params;
+  const { admin, tableName, ctx, analysisMode, isAllPeriod, isoStart, isoEnd } = params;
 
   if (analysisMode === "order_date") {
     return runPaginatedSelect(ctx, () => {
-      let q = admin.from("ml_sales_orders").select("*");
+      let q = admin.from(tableName).select("*");
       if (!isAllPeriod) {
         q = q.gte("order_date", isoStart).lte("order_date", isoEnd);
       }
@@ -165,7 +281,7 @@ async function fetchPaginatedOrders(params: {
 
   if (isAllPeriod) {
     const allRes = await runPaginatedSelect(ctx, () =>
-      admin.from("ml_sales_orders").select("*").order("order_date", { ascending: false })
+      admin.from(tableName).select("*").order("order_date", { ascending: false })
     );
     if (allRes.error || !allRes.data) return allRes;
     const sorted = [...allRes.data].sort(
@@ -177,7 +293,7 @@ async function fetchPaginatedOrders(params: {
   const [shippedRes, unshippedByOrderDateRes, unshippedByDeadlineRes] = await Promise.all([
     runPaginatedSelect(ctx, () =>
       admin
-        .from("ml_sales_orders")
+        .from(tableName)
         .select("*")
         .not("shipped_at", "is", null)
         .gte("shipped_at", isoStart)
@@ -186,7 +302,7 @@ async function fetchPaginatedOrders(params: {
     ),
     runPaginatedSelect(ctx, () =>
       admin
-        .from("ml_sales_orders")
+        .from(tableName)
         .select("*")
         .is("shipped_at", null)
         .gte("order_date", isoStart)
@@ -195,7 +311,7 @@ async function fetchPaginatedOrders(params: {
     ),
     runPaginatedSelect(ctx, () =>
       admin
-        .from("ml_sales_orders")
+        .from(tableName)
         .select("*")
         .is("shipped_at", null)
         .eq("status", "paid")
@@ -233,10 +349,7 @@ async function fetchPaginatedOrders(params: {
 export async function GET(request: NextRequest) {
   const ctx = await getAuthContext();
   if (!ctx) {
-    return NextResponse.json(
-      { success: false, error: "Não autenticado." },
-      { status: 401 }
-    );
+    return NextResponse.json({ success: false, error: "Não autenticado." }, { status: 401 });
   }
 
   const searchParams = request.nextUrl.searchParams;
@@ -273,14 +386,15 @@ export async function GET(request: NextRequest) {
     organizationId: ctx.organizationId,
   });
 
-  const accounts: MlConnectedAccountOption[] = integrations
-    .filter((i) => i.platform === "mercadolivre")
-    .map((i) => ({
-      id: i.id,
-      seller_id: i.seller_id,
-      account_name: i.account_name,
-      status: i.status,
-    }));
+  // Inclui TODAS as lojas conectadas (Mercado Livre e Shopee) para o Seletor Global de Lojas
+  const accounts: MlConnectedAccountOption[] = integrations.map((i) => ({
+    id: i.id,
+    platform: i.platform,
+    store_key: i.store_key,
+    seller_id: i.seller_id,
+    account_name: i.account_name,
+    status: i.status,
+  }));
 
   const pendingShipmentCountQuery = applyTenantFilter(
     admin
@@ -313,35 +427,47 @@ export async function GET(request: NextRequest) {
     ctx
   );
 
-  const [ordersRes, sellersRes, templatesRes, pendingRes, backfillRes, manualProbeRes, oldestRes] =
-    await Promise.all([
-      fetchPaginatedOrders({
-        admin,
-        ctx,
-        analysisMode,
-        isAllPeriod,
-        isoStart,
-        isoEnd,
-      }),
-      applyTenantFilter(
-        admin.from("sellers").select("*").order("name", { ascending: true }),
-        ctx
-      ),
-      applyTenantFilter(
-        admin
-          .from("product_cost_templates")
-          .select("*")
-          .order("updated_at", { ascending: false }),
-        ctx
-      ),
-      pendingShipmentCountQuery,
-      backfillCountQuery,
-      manualSchemaProbeQuery,
-      oldestOrderQuery,
-    ]);
+  const [
+    mlOrdersRes,
+    shopeeOrdersRes,
+    sellersRes,
+    templatesRes,
+    pendingRes,
+    backfillRes,
+    manualProbeRes,
+    oldestRes,
+  ] = await Promise.all([
+    fetchPaginatedTableOrders({
+      admin,
+      tableName: "ml_sales_orders",
+      ctx,
+      analysisMode,
+      isAllPeriod,
+      isoStart,
+      isoEnd,
+    }),
+    fetchPaginatedTableOrders({
+      admin,
+      tableName: "shopee_sales_orders",
+      ctx,
+      analysisMode,
+      isAllPeriod,
+      isoStart,
+      isoEnd,
+    }),
+    applyTenantFilter(admin.from("sellers").select("*").order("name", { ascending: true }), ctx),
+    applyTenantFilter(
+      admin.from("product_cost_templates").select("*").order("updated_at", { ascending: false }),
+      ctx
+    ),
+    pendingShipmentCountQuery,
+    backfillCountQuery,
+    manualSchemaProbeQuery,
+    oldestOrderQuery,
+  ]);
 
   if (
-    isMissingTableError(ordersRes.error) ||
+    isMissingTableError(mlOrdersRes.error) ||
     isMissingTableError(sellersRes.error) ||
     isMissingTableError(templatesRes.error)
   ) {
@@ -365,6 +491,8 @@ export async function GET(request: NextRequest) {
       availableYears: [currentYear, currentYear - 1, currentYear - 2],
       pendingShipmentCount: 0,
       backfillMissingShippedAtCount: 0,
+      countsByStoreKey: {},
+      totalAllStoresOrdersCount: 0,
       orders: [],
       sellers: [],
       templates: [],
@@ -380,7 +508,7 @@ export async function GET(request: NextRequest) {
   }
 
   const shippingDateSchemaReady =
-    !isMissingColumnError(ordersRes.error, "shipped_at") &&
+    !isMissingColumnError(mlOrdersRes.error, "shipped_at") &&
     !isMissingColumnError(backfillRes.error, "shipped_at");
 
   const manualShippingSchemaReady =
@@ -420,12 +548,9 @@ export async function GET(request: NextRequest) {
     updated_at: String(t.updated_at),
   }));
 
-  const pendingShipmentCount = pendingRes.count ?? 0;
-  const backfillMissingShippedAtCount = shippingDateSchemaReady ? backfillRes.count ?? 0 : 0;
-
   if (
     !shippingDateSchemaReady ||
-    (ordersRes.error && isMissingColumnError(ordersRes.error, "shipped_at"))
+    (mlOrdersRes.error && isMissingColumnError(mlOrdersRes.error, "shipped_at"))
   ) {
     const emptyAnalytics = computeSalesDashboardAnalytics({
       filteredOrders: [],
@@ -445,8 +570,10 @@ export async function GET(request: NextRequest) {
       analysisMode,
       periodMode: isAllPeriod ? "all" : "range",
       availableYears: [currentYear, currentYear - 1, currentYear - 2],
-      pendingShipmentCount,
+      pendingShipmentCount: pendingRes.count ?? 0,
       backfillMissingShippedAtCount: 0,
+      countsByStoreKey: {},
+      totalAllStoresOrdersCount: 0,
       orders: [],
       sellers,
       templates,
@@ -461,21 +588,52 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(missingColPayload);
   }
 
-  if (ordersRes.error) {
+  if (mlOrdersRes.error) {
     return NextResponse.json(
-      { success: false, error: ordersRes.error.message || "Erro ao consultar vendas." },
+      { success: false, error: mlOrdersRes.error.message || "Erro ao consultar vendas." },
       { status: 500 }
     );
   }
 
-  const allPeriodOrders = ((ordersRes.data ?? []) as Array<Record<string, unknown>>).map(
-    normalizeOrderRow
+  // `ml_sales_orders` (100% preservada) + `shopee_sales_orders` (se já migrada no banco)
+  const normalizedMlOrders = ((mlOrdersRes.data ?? []) as Array<Record<string, unknown>>).map(
+    (r) => normalizeMlOrderRow(r, integrations)
   );
+  const normalizedShopeeOrders =
+    !shopeeOrdersRes.error && shopeeOrdersRes.data
+      ? (shopeeOrdersRes.data as Array<Record<string, unknown>>).map((r) =>
+          normalizeShopeeOrderRow(r, integrations)
+        )
+      : [];
+
+  const allPeriodOrders: MlSaleOrder[] = [...normalizedMlOrders, ...normalizedShopeeOrders].sort(
+    (a, b) => {
+      if (analysisMode === "shipping_date") {
+        const msA = Date.parse(a.shipped_at || a.shipping_deadline || a.order_date) || 0;
+        const msB = Date.parse(b.shipped_at || b.shipping_deadline || b.order_date) || 0;
+        return msB - msA;
+      }
+      return (Date.parse(b.order_date) || 0) - (Date.parse(a.order_date) || 0);
+    }
+  );
+
+  // Contagem de pedidos do período por loja (exibida nas pílulas de StoreScopeBar)
+  const countsByStoreKey: Record<string, number> = {};
+  for (const acc of integrations) {
+    countsByStoreKey[acc.store_key] = 0;
+  }
+  for (const ord of allPeriodOrders) {
+    if (ord.store_key) {
+      countsByStoreKey[ord.store_key] = (countsByStoreKey[ord.store_key] ?? 0) + 1;
+    }
+  }
 
   const yearsSet = new Set<number>([currentYear, currentYear - 1, currentYear - 2]);
   const oldestRows = (oldestRes.data ?? []) as Array<{ order_date?: string }>;
   if (oldestRows[0]?.order_date) {
-    const minYear = Number(toBrazilDateKeyAndLabel(String(oldestRows[0].order_date)).dateKey.slice(0, 4));
+    const minYear = Number(
+      toBrazilDateKeyAndLabel(String(oldestRows[0].order_date)).dateKey.slice(0, 4)
+    );
     if (Number.isFinite(minYear) && minYear >= 2018 && minYear <= currentYear) {
       for (let yr = currentYear; yr >= minYear; yr--) {
         yearsSet.add(yr);
@@ -489,14 +647,40 @@ export async function GET(request: NextRequest) {
     if (o.store_name) storeSet.add(o.store_name);
   }
 
-  const storeAndSearchFiltered = allPeriodOrders.filter((o) => {
-    if (storeFilter !== "all" && o.store_name !== storeFilter) return false;
+  // Isolamento Estrito por Loja (ou Consolidação Total quando `storeFilter === "all"`)
+  const storeIsolatedOrders = allPeriodOrders.filter((o) =>
+    matchesStoreFilter({
+      filterRaw: storeFilter,
+      orderPlatform: o.platform ?? "mercadolivre",
+      orderSellerId: o.ml_seller_id,
+      orderStoreName: o.store_name,
+      accounts: integrations,
+    })
+  );
 
+  const pendingShipmentCount =
+    storeFilter === "all"
+      ? (pendingRes.count ?? 0) +
+        normalizedShopeeOrders.filter((o) => o.status === "paid").length
+      : storeIsolatedOrders.filter((o) => o.status === "paid").length;
+
+  const backfillMissingShippedAtCount =
+    storeFilter === "all"
+      ? shippingDateSchemaReady
+        ? backfillRes.count ?? 0
+        : 0
+      : storeIsolatedOrders.filter(
+          (o) =>
+            o.platform !== "shopee" &&
+            ["shipped", "delivered", "returned"].includes(o.status) &&
+            !o.shipped_at
+        ).length;
+
+  const storeAndSearchFiltered = storeIsolatedOrders.filter((o) => {
     if (searchQuery) {
-      const hay = `${o.ml_pack_id || ""} ${o.ml_order_id} ${o.mlb_id} ${o.sku || ""} ${o.product_title} ${o.buyer_name} ${o.buyer_document || ""} ${o.cancellation_reason || ""}`.toLowerCase();
+      const hay = `${o.external_order_code || ""} ${o.ml_pack_id || ""} ${o.ml_order_id} ${o.mlb_id} ${o.sku || ""} ${o.product_title} ${o.buyer_name} ${o.buyer_document || ""} ${o.cancellation_reason || ""} ${o.store_name}`.toLowerCase();
       if (!hay.includes(searchQuery)) return false;
     }
-
     return true;
   });
 
@@ -555,6 +739,8 @@ export async function GET(request: NextRequest) {
     availableYears,
     pendingShipmentCount,
     backfillMissingShippedAtCount,
+    countsByStoreKey,
+    totalAllStoresOrdersCount: allPeriodOrders.length,
     orders: filteredOrders,
     sellers,
     templates,

@@ -2,7 +2,10 @@
 
 import React from "react";
 import { Calendar, Database, RefreshCw, Store } from "lucide-react";
-import type { DashboardPeriodPreset } from "@/types/executive-dashboard";
+import type {
+  DashboardPeriodPreset,
+  DashboardStoreAccountOption,
+} from "@/types/executive-dashboard";
 
 interface DashboardFilterBarProps {
   preset: DashboardPeriodPreset;
@@ -11,6 +14,7 @@ interface DashboardFilterBarProps {
   prevFromDate?: string;
   prevToDate?: string;
   stores: string[];
+  storeAccounts?: DashboardStoreAccountOption[];
   selectedStore: string;
   loading: boolean;
   cacheInfo?: {
@@ -55,6 +59,7 @@ export function DashboardFilterBar({
   prevFromDate,
   prevToDate,
   stores,
+  storeAccounts,
   selectedStore,
   loading,
   cacheInfo,
@@ -115,7 +120,7 @@ export function DashboardFilterBar({
 
         {/* Controles à direita: Loja + Cache + Atualizar */}
         <div className="flex flex-wrap items-center gap-2">
-          {stores.length > 0 && (
+          {(storeAccounts && storeAccounts.length > 0) || stores.length > 0 ? (
             <div className="inline-flex items-center gap-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded px-2 py-1">
               <Store className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <select
@@ -124,15 +129,23 @@ export function DashboardFilterBar({
                 className="bg-transparent text-[11px] font-medium text-slate-700 focus:outline-none pr-1"
                 aria-label="Filtrar por loja"
               >
-                <option value="all">Todas as contas ({stores.length})</option>
-                {stores.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
+                <option value="all">
+                  Todas as lojas ({storeAccounts?.length || stores.length})
+                </option>
+                {storeAccounts && storeAccounts.length > 0
+                  ? storeAccounts.map((acc) => (
+                      <option key={acc.store_key} value={acc.store_key}>
+                        [{acc.platform === "shopee" ? "Shopee" : "ML"}] {acc.account_name}
+                      </option>
+                    ))
+                  : stores.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
               </select>
             </div>
-          )}
+          ) : null}
 
           {cacheInfo && (
             <span
