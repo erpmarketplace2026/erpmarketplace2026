@@ -766,3 +766,37 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.fn_get_executive_dashboard_metrics(UUID, UUID, DATE, DATE, TEXT, NUMERIC)
     TO authenticated, service_role;
+
+-- ==============================================================================
+-- 6. BACKFILL SEGURO DE ANÚNCIOS SALVOS LEGADOS (`competitor_saved_listings`)
+--    Revincula registros pré-AppSec salvos com placeholder `00000000-...`
+--    ao `master_admin` principal sem colisão de índice único `(user_id, external_id)`.
+-- ==============================================================================
+DO $$
+DECLARE
+    v_owner_id TEXT;
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'competitor_saved_listings'
+    ) THEN
+        SELECT id::text INTO v_owner_id
+        FROM public.user_profiles
+        WHERE role = 'master_admin'
+        ORDER BY created_at ASC NULLS LAST
+        LIMIT 1;
+
+        IF v_owner_id IS NOT NULL THEN
+            UPDATE public.competitor_saved_listings c
+               SET user_id = v_owner_id
+             WHERE c.user_id::text = '00000000-0000-0000-0000-000000000000'
+               AND NOT EXISTS (
+                   SELECT 1
+                     FROM public.competitor_saved_listings existing
+                    WHERE existing.user_id::text = v_owner_id
+                      AND existing.external_id = c.external_id
+               );
+        END IF;
+    END IF;
+END;
+$$;

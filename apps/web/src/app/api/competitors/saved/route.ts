@@ -99,7 +99,9 @@ export async function GET(request: NextRequest) {
     const statusFilter = searchParams.get("status"); // "all" | "pending" | "created"
     const search = (searchParams.get("search") || "").trim().toLowerCase();
 
-    const allItems = await listSavedOpportunityListings(ctx.userId);
+    const allItems = await listSavedOpportunityListings(ctx.userId, {
+      adoptLegacyPlaceholder: ctx.role === "master_admin",
+    });
 
     // Performance: limita auto-heal a no máximo 3 itens pendentes por chamada GET (elimina gargalo N+1!)
     const candidatesForHeal = allItems

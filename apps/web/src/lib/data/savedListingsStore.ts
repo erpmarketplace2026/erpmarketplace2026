@@ -6,6 +6,7 @@ import { randomUUID } from "crypto";
 
 const CACHE_DIR = path.join(process.cwd(), ".cache");
 const CACHE_FILE = path.join(CACHE_DIR, "competitor_saved_listings_cache.json");
+const LEGACY_PLACEHOLDER_USER_ID = "00000000-0000-0000-0000-000000000000";
 
 let isInitialized = false;
 let memorySavedListings: SavedOpportunityListing[] = [];
@@ -88,19 +89,51 @@ function mapRowToSavedListing(row: any): SavedOpportunityListing {
 }
 
 export async function listSavedOpportunityListings(
-  userId?: string
+  userId?: string,
+  options?: { adoptLegacyPlaceholder?: boolean }
 ): Promise<SavedOpportunityListing[]> {
   loadFromDisk();
 
   try {
     const supabase = createSupabaseAdminClient();
+
+    // Auto-adoção segura de registros legados (pré-AppSec hardening) salvos com UUID zerado
+    if (userId && options?.adoptLegacyPlaceholder) {
+      const { data: legacyRows } = await supabase
+        .from("competitor_saved_listings")
+        .select("id, external_id")
+        .eq("user_id", LEGACY_PLACEHOLDER_USER_ID)
+        .limit(200);
+
+      if (Array.isArray(legacyRows) && legacyRows.length > 0) {
+        const { data: ownRows } = await supabase
+          .from("competitor_saved_listings")
+          .select("external_id")
+          .eq("user_id", userId);
+        const ownExt = new Set((ownRows || []).map((r: any) => String(r.external_id)));
+
+        const idsToAdopt = legacyRows
+          .filter((r: any) => !ownExt.has(String(r.external_id)))
+          .map((r: any) => String(r.id));
+
+        if (idsToAdopt.length > 0) {
+          await supabase
+            .from("competitor_saved_listings")
+            .update({ user_id: userId })
+            .in("id", idsToAdopt);
+        }
+      }
+    }
+
     let query = supabase
       .from("competitor_saved_listings")
       .select("*")
       .order("created_at", { ascending: false });
 
     if (userId) {
-      query = query.eq("user_id", userId);
+      query = options?.adoptLegacyPlaceholder
+        ? query.in("user_id", [userId, LEGACY_PLACEHOLDER_USER_ID])
+        : query.eq("user_id", userId);
     }
 
     const { data, error } = await query;
@@ -113,7 +146,11 @@ export async function listSavedOpportunityListings(
       const dbExtSet = new Set(dbItems.map((i) => `${i.user_id}:${i.external_id}`));
       const merged = [...dbItems];
       for (const localItem of memorySavedListings) {
-        if ((!userId || localItem.user_id === userId) && !dbExtSet.has(`${localItem.user_id}:${localItem.external_id}`)) {
+        const matchesUser =
+          !userId ||
+          localItem.user_id === userId ||
+          (options?.adoptLegacyPlaceholder && localItem.user_id === LEGACY_PLACEHOLDER_USER_ID);
+        if (matchesUser && !dbExtSet.has(`${localItem.user_id}:${localItem.external_id}`)) {
           merged.push(localItem);
         }
       }
@@ -124,7 +161,12 @@ export async function listSavedOpportunityListings(
   }
 
   return memorySavedListings
-    .filter((i) => !userId || i.user_id === userId)
+    .filter(
+      (i) =>
+        !userId ||
+        i.user_id === userId ||
+        (options?.adoptLegacyPlaceholder && i.user_id === LEGACY_PLACEHOLDER_USER_ID)
+    )
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 }
 
@@ -249,6 +291,7 @@ export async function upsertSavedOpportunityListing(
           estimated_net: record.estimated_net,
           seller_name: record.seller_name,
           seller_reputation: record.seller_reputation,
+          seller_location: record.seller_location,
           store_segment: record.store_segment,
           permalink: record.permalink,
           thumbnail_url: record.thumbnail_url,
