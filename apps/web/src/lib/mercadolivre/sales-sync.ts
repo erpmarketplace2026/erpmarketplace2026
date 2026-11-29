@@ -1342,7 +1342,8 @@ export async function syncMercadoLivreSales(params: {
             ? String(existing.assigned_seller_id)
             : null;
         const resolvedSellerId =
-          existingAssignedSeller ?? (tpl?.default_seller_id || null);
+          existingAssignedSeller ??
+          (tpl?.default_seller_id || account.default_seller_id || null);
 
         const preserveManualCosts = Boolean(existing?.costs_manually_edited);
         // GARANTIA HISTÓRICA ERP: se o pedido já tem custo congelado (snapshot da época da venda),
@@ -1355,11 +1356,16 @@ export async function syncMercadoLivreSales(params: {
               Number(existing?.cost_accessories_kit ?? 0) > 0));
         const preserveExistingCosts = preserveManualCosts || existingHasLockedSnapshot;
 
+        const storeDefaultTax =
+          account.default_tax_pct !== null && account.default_tax_pct !== undefined
+            ? Number(account.default_tax_pct)
+            : null;
+
         const taxPct = preserveExistingCosts
           ? Number(existing?.tax_pct ?? 0)
           : tpl
           ? Number(tpl.default_tax_pct)
-          : Number(existing?.tax_pct ?? 0);
+          : storeDefaultTax ?? Number(existing?.tax_pct ?? 0);
 
         // Prioridade para pedidos NOVOS:
         // 1º Vínculo direto com Produto/Kit ERP (usa custo real do Lote PEPS `in_use` vigente na hora da venda!)

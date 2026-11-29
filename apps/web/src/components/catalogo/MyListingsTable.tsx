@@ -916,12 +916,24 @@ export function MyListingsTable({
                               {family.familyTitle}
                             </button>
 
-                            <div className="flex items-center gap-1 text-[11px] text-slate-500 font-mono mt-1">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 font-mono mt-1">
                               <span>#{family.familyId}</span>
                               <CopyInlineButton
                                 text={family.familyId}
                                 label="ID do Anúncio Principal"
                               />
+                              {family.storeName && (
+                                <span
+                                  className={`px-1.5 py-0.2 rounded font-sans font-bold text-[10px] border ${
+                                    family.platform === "shopee"
+                                      ? "bg-orange-50 text-[#EE4D2D] border-orange-200"
+                                      : "bg-amber-50 text-amber-900 border-amber-200"
+                                  }`}
+                                >
+                                  {family.platform === "shopee" ? "Shopee" : "ML"} •{" "}
+                                  {family.storeName}
+                                </span>
+                              )}
                             </div>
 
                             <div className="text-[11.5px] font-semibold text-slate-700 mt-0.5">

@@ -109,6 +109,18 @@ export function useRealtimeSalesOrders({
             scheduleRefresh();
           }
         )
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "shopee_sales_orders",
+            filter,
+          },
+          () => {
+            scheduleRefresh();
+          }
+        )
         .subscribe((status) => {
           if (!unmounted) {
             setRealtimeConnected(status === "SUBSCRIBED");

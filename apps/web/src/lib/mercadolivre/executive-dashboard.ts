@@ -3,6 +3,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import {
   getActiveMarketplaceToken,
   getMarketplaceIntegrations,
+  matchesStoreFilter,
   type MarketplaceAccountInfo,
 } from "@/lib/services/marketplaceIntegrations";
 import {
@@ -156,7 +157,9 @@ async function fetchMlQuestionsSummary(params: {
     (a) =>
       a.platform === "mercadolivre" &&
       a.status !== "reauth_required" &&
-      (selectedStore === "all" || a.account_name === selectedStore)
+      (selectedStore === "all" ||
+        a.store_key === selectedStore ||
+        a.account_name === selectedStore)
   );
 
   if (mlAccounts.length === 0) {
@@ -319,8 +322,9 @@ async function computeFallbackFromSupabase(params: {
   fromDate: string;
   toDate: string;
   selectedStore: string;
+  accounts: MarketplaceAccountInfo[];
 }): Promise<{ schemaReady: boolean; payload: RawRpcPayload }> {
-  const { ctx, fromDate, toDate, selectedStore } = params;
+  const { ctx, fromDate, toDate, selectedStore, accounts } = params;
   const admin = createSupabaseAdminClient();
   const daysSpan = diffDaysInclusive(fromDate, toDate);
   const prevToDate = addDaysToIsoDate(fromDate, -1);
@@ -331,9 +335,9 @@ async function computeFallbackFromSupabase(params: {
   const currEndIso = `${toDate}T23:59:59.999-03:00`;
 
   const ORDER_COLS =
-    "ml_order_id,ml_pack_id,store_name,order_date,shipping_deadline,logistic_type,status,mlb_id,sku,product_title,product_thumbnail,permalink,quantity,gross_sale_amount,net_operational_profit";
+    "ml_order_id,ml_pack_id,ml_seller_id,store_name,order_date,shipping_deadline,logistic_type,status,mlb_id,sku,product_title,product_thumbnail,permalink,quantity,gross_sale_amount,net_operational_profit";
 
-  let ordersQuery = applyTenantFilter(
+  const ordersQuery = applyTenantFilter(
     admin
       .from("ml_sales_orders")
       .select(ORDER_COLS)
@@ -342,34 +346,40 @@ async function computeFallbackFromSupabase(params: {
       .limit(5000),
     ctx
   );
-  if (selectedStore !== "all") {
-    ordersQuery = ordersQuery.eq("store_name", selectedStore);
-  }
 
-  let urgentShipmentsQuery = applyTenantFilter(
+  const shopeeOrdersQuery = applyTenantFilter(
+    admin
+      .from("shopee_sales_orders")
+      .select(
+        "order_sn,shop_id,store_name,order_date,shipping_deadline,logistic_type,status,item_id,sku,product_title,product_thumbnail,permalink,quantity,gross_sale_amount,net_operational_profit"
+      )
+      .gte("order_date", prevStartIso)
+      .lte("order_date", currEndIso)
+      .limit(5000),
+    ctx
+  );
+
+  const urgentShipmentsQuery = applyTenantFilter(
     admin
       .from("ml_sales_orders")
-      .select("ml_order_id,ml_pack_id,mlb_id,product_title,shipping_deadline,logistic_type,store_name")
+      .select("ml_order_id,ml_pack_id,ml_seller_id,mlb_id,product_title,shipping_deadline,logistic_type,store_name")
       .eq("status", "paid")
       .not("shipping_deadline", "is", null)
       .lte("shipping_deadline", new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString())
       .order("shipping_deadline", { ascending: true })
-      .limit(8),
+      .limit(20),
     ctx
   );
-  if (selectedStore !== "all") {
-    urgentShipmentsQuery = urgentShipmentsQuery.eq("store_name", selectedStore);
-  }
 
   const listingsQuery = admin
     .from("my_listings")
-    .select("external_id,title,thumbnail_url,permalink,status,available_quantity,visits")
-    .eq("platform", "mercadolivre")
+    .select("*")
     .eq("user_id", ctx.userId)
     .limit(1000);
 
-  const [ordersRes, urgentRes, listingsRes] = await Promise.all([
+  const [ordersRes, shopeeRes, urgentRes, listingsRes] = await Promise.all([
     ordersQuery,
+    shopeeOrdersQuery,
     urgentShipmentsQuery,
     listingsQuery,
   ]);
@@ -381,9 +391,56 @@ async function computeFallbackFromSupabase(params: {
     };
   }
 
-  const orders = (ordersRes.data ?? []) as Array<Record<string, unknown>>;
-  const listings = (listingsRes.data ?? []) as Array<Record<string, unknown>>;
-  const urgentRows = (urgentRes.data ?? []) as Array<Record<string, unknown>>;
+  const mlRawOrders = ((ordersRes.data ?? []) as Array<Record<string, unknown>>).map((r) => ({
+    ...r,
+    _platform: "mercadolivre" as const,
+    _seller_id: r.ml_seller_id ? String(r.ml_seller_id) : null,
+  }));
+  const shpRawOrders =
+    !shopeeRes.error && shopeeRes.data
+      ? (shopeeRes.data as Array<Record<string, unknown>>).map((r) => ({
+          ...r,
+          ml_order_id: 0,
+          ml_pack_id: null,
+          mlb_id: r.item_id || r.order_sn,
+          _platform: "shopee" as const,
+          _seller_id: r.shop_id ? String(r.shop_id) : null,
+        }))
+      : [];
+
+  const orders: Array<Record<string, unknown>> = [...mlRawOrders, ...shpRawOrders].filter((o: any) =>
+    matchesStoreFilter({
+      filterRaw: selectedStore,
+      orderPlatform: o._platform,
+      orderSellerId: o._seller_id,
+      orderStoreName: o.store_name ? String(o.store_name) : null,
+      accounts,
+    })
+  );
+
+  const listings = ((listingsRes.data ?? []) as Array<Record<string, unknown>>).filter((l) => {
+    const raw = l.raw_data && typeof l.raw_data === "object" ? (l.raw_data as Record<string, unknown>) : {};
+    const sellerId = (l.seller_id ? String(l.seller_id) : "") || (raw.seller_id ? String(raw.seller_id) : "") || null;
+    return matchesStoreFilter({
+      filterRaw: selectedStore,
+      orderPlatform: (l.platform === "shopee" ? "shopee" : "mercadolivre"),
+      orderSellerId: sellerId,
+      orderStoreName: l.store_name ? String(l.store_name) : null,
+      accounts,
+    });
+  });
+
+  const urgentRows = ((urgentRes.data ?? []) as Array<Record<string, unknown>>)
+    .filter((u) =>
+      matchesStoreFilter({
+        filterRaw: selectedStore,
+        orderPlatform: "mercadolivre",
+        orderSellerId: u.ml_seller_id ? String(u.ml_seller_id) : null,
+        orderStoreName: u.store_name ? String(u.store_name) : null,
+        accounts,
+      })
+    )
+    .slice(0, 8);
 
   const listingsMap = new Map<
     string,
@@ -715,6 +772,7 @@ export async function getExecutiveDashboardData(params: {
       fromDate,
       toDate,
       selectedStore,
+      accounts: integrations,
     });
     schemaReady = fallback.schemaReady;
     raw = fallback.payload;
@@ -803,7 +861,7 @@ export async function getExecutiveDashboardData(params: {
 
   const storeSet = new Set<string>(raw.stores ?? []);
   for (const acc of integrations) {
-    if (acc.platform === "mercadolivre" && acc.account_name) {
+    if (acc.account_name) {
       storeSet.add(acc.account_name);
     }
   }
@@ -827,6 +885,14 @@ export async function getExecutiveDashboardData(params: {
       daysSpan: raw.days_span,
     },
     stores: Array.from(storeSet).sort(),
+    storeAccounts: integrations.map((acc) => ({
+      id: acc.id,
+      platform: acc.platform,
+      store_key: acc.store_key,
+      seller_id: acc.seller_id,
+      account_name: acc.account_name,
+      status: acc.status,
+    })),
     selectedStore,
     dailySeries,
     topProductsByRevenue: (raw.top_by_revenue ?? []).map((r) => mapProductRow(r, false)),

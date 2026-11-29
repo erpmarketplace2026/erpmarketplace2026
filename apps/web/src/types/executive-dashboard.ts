@@ -96,6 +96,15 @@ export interface ActionRadarPayload {
   criticalMarginThresholdPct: number;
 }
 
+export interface DashboardStoreAccountOption {
+  id: string;
+  platform: "mercadolivre" | "shopee";
+  store_key: string;
+  seller_id: string;
+  account_name: string;
+  status: "online" | "expired" | "reauth_required";
+}
+
 export interface ExecutiveDashboardResponse {
   success: boolean;
   schemaReady: boolean;
@@ -114,6 +123,7 @@ export interface ExecutiveDashboardResponse {
     daysSpan: number;
   };
   stores: string[];
+  storeAccounts?: DashboardStoreAccountOption[];
   selectedStore: string;
   dailySeries: DailyEvolutionPoint[];
   topProductsByRevenue: PortfolioProductRow[];

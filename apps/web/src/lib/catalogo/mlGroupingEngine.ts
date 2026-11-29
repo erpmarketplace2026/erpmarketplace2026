@@ -32,6 +32,9 @@ export interface MyListingItem {
   cost: number;
   external_id: string;
   platform: string;
+  seller_id?: string | null;
+  store_name?: string | null;
+  store_key?: string | null;
   shipping: string;
   listing_type?: string;
   thumbnail: string | null;
@@ -130,6 +133,10 @@ export interface GroupedFamilyProduct {
   groupKey: string;
   familyId: string; // Ex: 60538049697027984
   isOfficialFamilyId: boolean;
+  platform?: "mercadolivre" | "shopee";
+  sellerId?: string | null;
+  storeKey?: string;
+  storeName?: string;
   familyTitle: string;
   primarySku: string;
   thumbnail: string | null;
@@ -481,18 +488,23 @@ export function buildMercadoLivreHierarchy(items: MyListingItem[]): GroupedFamil
   items.forEach((item) => {
     const rawFamId = item.family_id || item.raw_data?.family_id;
     const famIdStr = rawFamId ? String(rawFamId).trim() : "";
+    const resolvedSeller =
+      item.seller_id ||
+      (item.raw_data?.seller_id ? String(item.raw_data.seller_id) : "") ||
+      "default";
+    const storePrefix = `${item.platform}:${resolvedSeller}`;
 
     let clusterKey = "";
     if (famIdStr) {
-      // Autoridade Máxima: Family ID oficial da API
-      clusterKey = `fam:${famIdStr}`;
+      // Autoridade Máxima: Family ID oficial da API isolado por loja
+      clusterKey = `${storePrefix}:fam:${famIdStr}`;
     } else {
-      // Para itens legados sem family_id oficial, agrupa por nome da família ou radical
+      // Para itens legados ou Shopee sem family_id oficial, agrupa estritamente dentro da mesma loja
       const famName = item.family_name || item.raw_data?.family_name;
       if (famName && famName.trim().length > 3) {
-        clusterKey = `name:${famName.trim().toLowerCase()}`;
+        clusterKey = `${storePrefix}:name:${famName.trim().toLowerCase()}`;
       } else {
-        const root = `${item.platform}:${extractFamilyTitleRoot(item.title)}`;
+        const root = `${storePrefix}:${extractFamilyTitleRoot(item.title)}`;
         const existingKey = fallbackByTitle.get(root);
         if (existingKey) {
           clusterKey = existingKey;
@@ -892,10 +904,28 @@ export function buildMercadoLivreHierarchy(items: MyListingItem[]): GroupedFamil
       ? "ml_full"
       : clusterItems[0]?.shipping || "padrao";
 
+    const firstItem = clusterItems[0];
+    const resolvedPlatform: "mercadolivre" | "shopee" =
+      firstItem?.platform === "shopee" ? "shopee" : "mercadolivre";
+    const resolvedSellerId =
+      firstItem?.seller_id ||
+      (firstItem?.raw_data?.seller_id ? String(firstItem.raw_data.seller_id) : null);
+    const resolvedStoreName =
+      firstItem?.store_name ||
+      (firstItem?.raw_data?.store_name ? String(firstItem.raw_data.store_name) : null) ||
+      (resolvedPlatform === "shopee" ? "Shopee" : "Mercado Livre");
+    const resolvedStoreKey =
+      firstItem?.store_key ||
+      (resolvedSellerId ? `${resolvedPlatform}:${resolvedSellerId}` : undefined);
+
     familyProducts.push({
       groupKey,
       familyId: familyIdObj.id,
       isOfficialFamilyId: familyIdObj.isOfficial,
+      platform: resolvedPlatform,
+      sellerId: resolvedSellerId,
+      storeKey: resolvedStoreKey,
+      storeName: resolvedStoreName,
       familyTitle,
       primarySku,
       thumbnail: distinctThumbs[0] || null,

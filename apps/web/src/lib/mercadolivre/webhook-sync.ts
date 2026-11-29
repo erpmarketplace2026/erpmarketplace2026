@@ -5,7 +5,9 @@
 
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import {
+  buildCanonicalStoreKey,
   getActiveMarketplaceToken,
+  getMarketplaceIntegrations,
   type IntegrationScope,
   type MarketplaceAccountInfo,
 } from "@/lib/services/marketplaceIntegrations";
@@ -68,14 +70,22 @@ async function resolveActiveMlSellerContext(
     organizationId: row.organization_id ? String(row.organization_id) : null,
   };
 
-  const account: MarketplaceAccountInfo = {
+  const tenantAccounts = await getMarketplaceIntegrations(scope);
+  const matchedAcc = tenantAccounts.find(
+    (a) => a.platform === "mercadolivre" && a.seller_id === String(row.seller_id)
+  );
+
+  const account: MarketplaceAccountInfo = matchedAcc ?? {
     id: String(row.id),
     platform: "mercadolivre",
+    store_key: buildCanonicalStoreKey("mercadolivre", String(row.seller_id)),
     account_name: String(row.account_name || `ML ${sellerId}`),
     seller_id: String(row.seller_id),
     is_active: Boolean(row.is_active),
     connected_at: String(row.created_at),
     token_expires_at: row.token_expires_at ? String(row.token_expires_at) : null,
+    default_tax_pct: null,
+    default_seller_id: null,
     metadata: (row.metadata as Record<string, unknown>) ?? {},
     status: "online",
   };
@@ -211,9 +221,10 @@ export async function syncListingsStockInCatalog(params: {
 
 async function upsertDraftsPreservingManualFields(params: {
   scope: IntegrationScope;
+  account?: MarketplaceAccountInfo;
   drafts: ExtractedOrderDraft[];
 }): Promise<number> {
-  const { scope, drafts } = params;
+  const { scope, account, drafts } = params;
   if (drafts.length === 0) return 0;
 
   const admin = createSupabaseAdminClient();
@@ -326,7 +337,9 @@ async function upsertDraftsPreservingManualFields(params: {
 
     const existingAssignedSeller =
       existing && existing.assigned_seller_id ? String(existing.assigned_seller_id) : null;
-    const resolvedSellerId = existingAssignedSeller ?? (tpl?.default_seller_id || null);
+    const resolvedSellerId =
+      existingAssignedSeller ??
+      (tpl?.default_seller_id || account?.default_seller_id || null);
     const preserveManualCosts = Boolean(existing?.costs_manually_edited);
 
     // PROTEÇÃO DE CUSTO HISTÓRICO PEPS NO WEBHOOK:
@@ -339,11 +352,16 @@ async function upsertDraftsPreservingManualFields(params: {
           Number(existing?.cost_accessories_kit ?? 0) > 0));
     const preserveExistingCosts = preserveManualCosts || existingHasLockedSnapshot;
 
+    const storeDefaultTax =
+      account?.default_tax_pct !== null && account?.default_tax_pct !== undefined
+        ? Number(account.default_tax_pct)
+        : null;
+
     const taxPct = preserveExistingCosts
       ? Number(existing?.tax_pct ?? 0)
       : tpl
       ? Number(tpl.default_tax_pct)
-      : Number(existing?.tax_pct ?? 0);
+      : storeDefaultTax ?? Number(existing?.tax_pct ?? 0);
 
     const costMaterial = preserveExistingCosts
       ? Number(existing?.cost_material ?? 0)
@@ -618,6 +636,7 @@ export async function syncMercadoLivreSingleOrderBySeller(params: {
 
   const ordersUpserted = await upsertDraftsPreservingManualFields({
     scope: ctx.scope,
+    account: ctx.account,
     drafts,
   });
 

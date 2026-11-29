@@ -12,8 +12,11 @@ import { getOrderOperationalCostsOnly } from "../../lib/mercadolivre/sales-analy
  * prioriza `ml_pack_id` quando presente, com fallback para `ml_order_id`.
  */
 export function getOfficialMlSaleCode(
-  order: Pick<MlSaleOrder, "ml_order_id" | "ml_pack_id">
+  order: Pick<MlSaleOrder, "ml_order_id" | "ml_pack_id"> & {
+    external_order_code?: string | null;
+  }
 ): string {
+  if (order.external_order_code) return order.external_order_code;
   return String(order.ml_pack_id ?? order.ml_order_id);
 }
 
@@ -31,11 +34,13 @@ export function formatLogisticTypeLabel(logisticType?: string | null): string | 
       return "Flex";
     case "drop_off":
       return "Correios";
+    case "shopee_xpress":
+      return "Shopee Xpress";
     case "custom":
     case "me1":
       return "Envio Próprio";
     default:
-      return null;
+      return logisticType.length <= 18 ? logisticType : null;
   }
 }
 
