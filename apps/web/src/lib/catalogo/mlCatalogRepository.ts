@@ -10,7 +10,43 @@ import type {
   GroupedVariationNode,
   SellingOptionItem,
 } from "@/lib/catalogo/mlGroupingEngine";
-import { formatMlbDigits, getChannelLabel, isPremiumListingType, round2 } from "@/lib/mercadolivre/catalog-sync";
+import {
+  formatMlbDigits,
+  getChannelLabel,
+  isPremiumListingType,
+  round2,
+} from "@/lib/mercadolivre/catalog-sync";
+
+/**
+ * Busca 100% das linhas de uma query do Supabase/PostgREST paginando com `.range()`,
+ * superando o limite padrão de 1.000 linhas por requisição que truncava catálogos grandes.
+ */
+export async function fetchAllSupabaseRows<T>(
+  buildPageQuery: (
+    from: number,
+    to: number
+  ) => PromiseLike<{ data: T[] | null; error: { code?: string; message?: string } | null }>,
+  pageSize = 1000,
+  maxRows = 25000
+): Promise<{ data: T[]; error: { code?: string; message?: string } | null }> {
+  const allRows: T[] = [];
+  let offset = 0;
+
+  while (offset < maxRows) {
+    const res = await buildPageQuery(offset, offset + pageSize - 1);
+    if (res.error) {
+      return { data: allRows, error: res.error };
+    }
+    const batch = res.data ?? [];
+    allRows.push(...batch);
+    if (batch.length < pageSize) {
+      break;
+    }
+    offset += pageSize;
+  }
+
+  return { data: allRows, error: null };
+}
 
 function sortDbSaleOptions(options: MlSaleOptionDbRow[]): MlSaleOptionDbRow[] {
   return [...options].sort((a, b) => {
@@ -36,8 +72,8 @@ function sortDbSaleOptions(options: MlSaleOptionDbRow[]): MlSaleOptionDbRow[] {
 
 /**
  * Monta a estrutura hierárquica de 3 níveis diretamente a partir das tabelas normalizadas
- * (`ml_families`, `ml_variations`, `ml_sale_options`), SEM nenhuma métrica inventada/seed
- * e garantindo que o estoque da família some APENAS do Nível 2 (`ml_variations.available_quantity`).
+ * (`ml_families`, `ml_variations`, `ml_sale_options`), preservando zeros reais e lendo
+ * metadados estendidos tanto de colunas dedicadas quanto do JSONB `mlbs_list`.
  */
 export function buildHierarchyFromNormalizedTables(
   families: MlFamilyDbRow[],
@@ -74,7 +110,18 @@ export function buildHierarchyFromNormalizedTables(
       );
       if (sortedOpts.length === 0) continue;
 
+      const storedRefs: MlVariationMlbRef[] = Array.isArray(variation.mlbs_list)
+        ? variation.mlbs_list
+        : [];
+      const refByItemId = new Map<string, MlVariationMlbRef>();
+      for (const ref of storedRefs) {
+        if (ref?.item_id) {
+          refByItemId.set(String(ref.item_id).toUpperCase(), ref);
+        }
+      }
+
       const sellingOptions: SellingOptionItem[] = sortedOpts.map((opt) => {
+        const jsonRef = refByItemId.get(String(opt.item_id).toUpperCase());
         const isPremium = isPremiumListingType(opt.listing_type_id);
         const basePrice = Number(opt.base_price || 0);
         const promoPrice =
@@ -91,8 +138,13 @@ export function buildHierarchyFromNormalizedTables(
         const visits7d = Number(opt.visits_7d || 0);
         const sales7d = Number(opt.sales_7d || 0);
         const sales30d = Number(opt.sales_30d || 0);
+        const units7d = Number(opt.units_7d ?? jsonRef?.units_7d ?? sales7d);
+        const units30d = Number(opt.units_30d ?? jsonRef?.units_30d ?? sales30d);
+
         const conversionRate =
-          opt.conversion_rate_7d !== null && opt.conversion_rate_7d !== undefined
+          opt.conversion_rate_7d !== null &&
+          opt.conversion_rate_7d !== undefined &&
+          Number(opt.conversion_rate_7d) > 0
             ? Number(opt.conversion_rate_7d)
             : visits7d > 0
             ? round2((sales7d / visits7d) * 100)
@@ -105,6 +157,28 @@ export function buildHierarchyFromNormalizedTables(
           else if (sales7d < expectedWeekly * 0.85) trend = "down";
           else trend = "stable";
         }
+
+        const missingVideo = Boolean(opt.missing_video ?? jsonRef?.missing_video ?? false);
+        const experienceStatus =
+          opt.experience_status ?? jsonRef?.experience_status ?? null;
+        const experienceColor =
+          opt.experience_color ?? jsonRef?.experience_color ?? null;
+        const experienceScoreRaw = opt.experience_score ?? jsonRef?.experience_score ?? null;
+        const experienceScore =
+          experienceScoreRaw !== null && experienceScoreRaw !== undefined
+            ? Number(experienceScoreRaw)
+            : null;
+
+        const recommendationTitle =
+          opt.recommendation_title ?? jsonRef?.recommendation_title ?? null;
+        const recommendationAction =
+          opt.recommendation_action ?? jsonRef?.recommendation_action ?? null;
+        const recommendationButton =
+          opt.recommendation_button ?? jsonRef?.recommendation_button ?? null;
+
+        const normalizedShippingLabel = opt.free_shipping
+          ? "Você oferece frete grátis"
+          : opt.shipping_mode_label || "Envio por conta do comprador";
 
         return {
           optionKey: opt.item_id,
@@ -125,16 +199,16 @@ export function buildHierarchyFromNormalizedTables(
           saleFeePct: Number(opt.sale_fee_pct || 0),
           shippingCost: Number(opt.shipping_cost_amount || 0),
           freeShipping: Boolean(opt.free_shipping),
-          shippingModeLabel:
-            opt.shipping_mode_label ||
-            (opt.free_shipping ? "Frete grátis" : "Envio por conta do comprador"),
+          shippingModeLabel: normalizedShippingLabel,
           shippingType: opt.shipping_logistic_type || "padrao",
           netAmount: Number(opt.net_receive_amount || 0),
           stock: Number(variation.available_quantity || 0),
           sold: Number(opt.sold_quantity || 0),
           visits: visits7d,
           sales7d,
+          units7d,
           sales30d,
+          units30d,
           conversionRate,
           trend,
           trendPct: 0,
@@ -144,14 +218,18 @@ export function buildHierarchyFromNormalizedTables(
               ? Number(opt.health_score)
               : null,
           objectivesCount: Number(opt.pending_goals_count || 0),
-          recommendationTitle: opt.recommendation_title || null,
-          recommendationAction: opt.recommendation_action || null,
-          status: opt.status,
+          recommendationTitle,
+          recommendationAction,
+          recommendationButton,
+          missingVideo,
+          experienceStatus,
+          experienceColor,
+          experienceScore,
+          status: jsonRef?.status || opt.status,
           subStatus: opt.sub_status || null,
         };
       });
 
-      // Alinhamento estrito 1:1 com a ordem das sellingOptions (resolve inversão Clássico/Premium)
       const mlbIds = sellingOptions.map((o) => ({
         externalId: o.externalId,
         cleanDigits: o.cleanMlbDigits,
@@ -161,16 +239,15 @@ export function buildHierarchyFromNormalizedTables(
         status: o.status,
       }));
 
-      // Fallback para mlbs_list caso necessário (garantindo consistência de tipo)
-      const _storedRefs: MlVariationMlbRef[] = Array.isArray(variation.mlbs_list)
-        ? variation.mlbs_list
-        : [];
-      void _storedRefs;
-
       const totalSold = sellingOptions.reduce((acc, o) => acc + o.sold, 0);
       const totalVisits = sellingOptions.reduce((acc, o) => acc + o.visits, 0);
       const totalSales7d = sellingOptions.reduce((acc, o) => acc + o.sales7d, 0);
+      const totalUnits7d = sellingOptions.reduce(
+        (acc, o) => acc + (o.units7d ?? o.sales7d),
+        0
+      );
       const totalSales30d = sellingOptions.reduce((acc, o) => acc + o.sales30d, 0);
+      const missingVideo = sellingOptions.some((o) => Boolean(o.missingVideo));
 
       variationNodes.push({
         variationKey: variation.user_product_id,
@@ -182,7 +259,9 @@ export function buildHierarchyFromNormalizedTables(
         totalSold,
         totalVisits,
         totalSales7d,
+        totalUnits7d,
         totalSales30d,
+        missingVideo,
         mlbIds,
         sellingOptions,
       });
@@ -202,13 +281,19 @@ export function buildHierarchyFromNormalizedTables(
     const totalSold = allOptions.reduce((acc, o) => acc + o.sold, 0);
     const totalVisits = allOptions.reduce((acc, o) => acc + o.visits, 0);
     const totalSales7d = allOptions.reduce((acc, o) => acc + o.sales7d, 0);
+    const totalUnits7d = allOptions.reduce((acc, o) => acc + (o.units7d ?? o.sales7d), 0);
     const totalSales30d = allOptions.reduce((acc, o) => acc + o.sales30d, 0);
 
-    const basePrices = allOptions.map((o) => o.basePrice).filter((p) => p > 0);
-    const currentPrices = allOptions.map((o) => o.price).filter((p) => p > 0);
-    const promoOptions = allOptions.filter((o) => o.hasPromo);
+    // Quando há opções ativas e pausadas misturadas na mesma família, a faixa de preço principal prioriza as ativas
+    const priceRefOptions = allOptions.some((o) => o.status === "active")
+      ? allOptions.filter((o) => o.status === "active")
+      : allOptions;
+
+    const basePrices = priceRefOptions.map((o) => o.basePrice).filter((p) => p > 0);
+    const currentPrices = priceRefOptions.map((o) => o.price).filter((p) => p > 0);
+    const promoOptions = priceRefOptions.filter((o) => o.hasPromo);
     const promoPrices = promoOptions.map((o) => o.price).filter((p) => p > 0);
-    const netAmounts = allOptions.map((o) => o.netAmount);
+    const netAmounts = priceRefOptions.map((o) => o.netAmount);
 
     const minBasePrice = basePrices.length > 0 ? Math.min(...basePrices) : 0;
     const maxBasePrice = basePrices.length > 0 ? Math.max(...basePrices) : 0;
@@ -230,9 +315,28 @@ export function buildHierarchyFromNormalizedTables(
           )
         : null;
 
-    const totalObjectives = allOptions.reduce((acc, o) => acc + o.objectivesCount, 0);
+    // Objetivos únicos consolidados na família (evita multiplicar objetivos compartilhados de User Product)
+    const totalObjectives = variationNodes.reduce((acc, v) => {
+      const maxInVar = v.sellingOptions.reduce(
+        (m, o) => Math.max(m, o.objectivesCount),
+        0
+      );
+      return acc + maxInVar;
+    }, 0);
+
     const inactiveVariationsCount = variationNodes.filter(
       (v) => v.stock === 0 || v.sellingOptions.every((o) => o.status !== "active")
+    ).length;
+
+    const activeOptionsCount = allOptions.filter((o) => o.status === "active").length;
+    const pausedOptionsCount = allOptions.filter((o) => o.status !== "active").length;
+    const pendingActionOptionsCount = allOptions.filter(
+      (o) =>
+        o.status === "under_review" ||
+        o.status === "inactive" ||
+        o.status === "payment_required" ||
+        Boolean(o.subStatus && o.subStatus.includes("waiting_for_patch")) ||
+        o.objectivesCount > 0
     ).length;
 
     const conversionRate =
@@ -259,6 +363,8 @@ export function buildHierarchyFromNormalizedTables(
       variationNodes.find((v) => v.sku && v.sku !== "SEM-SKU")?.sku || "SEM-SKU";
     const primaryStatus = allOptions.some((o) => o.status === "active")
       ? "active"
+      : allOptions.some((o) => o.status === "under_review")
+      ? "under_review"
       : "paused";
     const shippingType = allOptions.some((o) => o.shippingType === "ml_full")
       ? "ml_full"
@@ -272,6 +378,7 @@ export function buildHierarchyFromNormalizedTables(
       groupKey: `${sellerIdStr}:${family.family_id}`,
       familyId: family.family_id.replace(/^LEGACY_/i, ""),
       isOfficialFamilyId: family.is_official_family_id,
+      isSingleVariation: variationNodes.length === 1,
       platform: "mercadolivre",
       sellerId: sellerIdStr || null,
       storeKey: sellerIdStr ? `mercadolivre:${sellerIdStr}` : undefined,
@@ -285,6 +392,7 @@ export function buildHierarchyFromNormalizedTables(
       totalSold,
       totalVisits,
       totalSales7d,
+      totalUnits7d,
       totalSales30d,
       conversionRate,
       trend,
@@ -298,23 +406,30 @@ export function buildHierarchyFromNormalizedTables(
       maxPrice,
       hasPromoInFamily: promoOptions.length > 0,
       hasWholesaleInFamily: allOptions.some((o) => o.hasWholesale),
-      hasClassic: allOptions.some((o) => o.channelType === "classic"),
-      hasPremium: allOptions.some((o) => o.channelType === "premium"),
+      hasClassic: priceRefOptions.some((o) => o.channelType === "classic"),
+      hasPremium: priceRefOptions.some((o) => o.channelType === "premium"),
       hasBothChannels:
-        allOptions.some((o) => o.channelType === "classic") &&
-        allOptions.some((o) => o.channelType === "premium"),
+        priceRefOptions.some((o) => o.channelType === "classic") &&
+        priceRefOptions.some((o) => o.channelType === "premium"),
       hasCatalog: allOptions.some((o) => o.isCatalog),
-      hasFreeShipping: allOptions.some((o) => o.freeShipping),
-      hasBuyerShipping: allOptions.some((o) => !o.freeShipping),
+      hasFreeShipping: priceRefOptions.some((o) => o.freeShipping),
+      hasBuyerShipping: priceRefOptions.some((o) => !o.freeShipping),
       maxSaleFee:
-        allOptions.length > 0 ? Math.max(...allOptions.map((o) => o.saleFeeAmount)) : 0,
+        priceRefOptions.length > 0
+          ? Math.max(...priceRefOptions.map((o) => o.saleFeeAmount))
+          : 0,
       maxShippingCost:
-        allOptions.length > 0 ? Math.max(...allOptions.map((o) => o.shippingCost)) : 0,
+        priceRefOptions.length > 0
+          ? Math.max(...priceRefOptions.map((o) => o.shippingCost))
+          : 0,
       minNetAmount,
       maxNetAmount,
       avgQualityScore,
       totalObjectives,
       inactiveVariationsCount,
+      activeOptionsCount,
+      pausedOptionsCount,
+      pendingActionOptionsCount,
       primaryStatus,
       shippingType,
       allListings: [],
@@ -322,23 +437,50 @@ export function buildHierarchyFromNormalizedTables(
     });
   }
 
-  // KPIs consolidados direto das tabelas normalizadas (zero duplicação de estoque ou visitas)
+  // Ordenação padrão igual ao Mercado Livre: Ativos primeiro → Maior giro 7d → Maior visitas → Título
+  familyProducts.sort((a, b) => {
+    const aAct = a.primaryStatus === "active" ? 0 : 1;
+    const bAct = b.primaryStatus === "active" ? 0 : 1;
+    if (aAct !== bAct) return aAct - bAct;
+    if (b.totalSales7d !== a.totalSales7d) return b.totalSales7d - a.totalSales7d;
+    if (b.totalVisits !== a.totalVisits) return b.totalVisits - a.totalVisits;
+    return a.familyTitle.localeCompare(b.familyTitle);
+  });
+
   const totalFamilies = familyProducts.length;
   const totalVariations = familyProducts.reduce((acc, f) => acc + f.variations.length, 0);
-  const allActiveOptions = familyProducts.flatMap((f) =>
+  const allLoadedOptions = familyProducts.flatMap((f) =>
     f.variations.flatMap((v) => v.sellingOptions)
   );
-  const totalSaleOptions = allActiveOptions.length;
+  const totalSaleOptions = allLoadedOptions.length;
+  const activeSaleOptions = allLoadedOptions.filter((o) => o.status === "active").length;
+  const pausedSaleOptions = allLoadedOptions.filter((o) => o.status !== "active").length;
+  const pendingActionOptions = allLoadedOptions.filter(
+    (o) =>
+      o.status === "under_review" ||
+      o.status === "inactive" ||
+      o.status === "payment_required" ||
+      Boolean(o.subStatus && o.subStatus.includes("waiting_for_patch")) ||
+      o.objectivesCount > 0
+  ).length;
   const totalStock = familyProducts.reduce((acc, f) => acc + f.totalStock, 0);
-  const totalVisits7d = allActiveOptions.reduce((acc, o) => acc + o.visits, 0);
-  const totalSales7d = allActiveOptions.reduce((acc, o) => acc + o.sales7d, 0);
-  const totalSales30d = allActiveOptions.reduce((acc, o) => acc + o.sales30d, 0);
+  const totalVisits7d = allLoadedOptions.reduce((acc, o) => acc + o.visits, 0);
+  const totalSales7d = allLoadedOptions.reduce((acc, o) => acc + o.sales7d, 0);
+  const totalUnits7d = allLoadedOptions.reduce(
+    (acc, o) => acc + (o.units7d ?? o.sales7d),
+    0
+  );
+  const totalSales30d = allLoadedOptions.reduce((acc, o) => acc + o.sales30d, 0);
   const overallConversion7d =
     totalVisits7d > 0 ? round2((totalSales7d / totalVisits7d) * 100) : 0;
+  const activeForAvg =
+    activeSaleOptions > 0
+      ? allLoadedOptions.filter((o) => o.status === "active")
+      : allLoadedOptions;
   const avgNetReceive =
-    totalSaleOptions > 0
+    activeForAvg.length > 0
       ? round2(
-          allActiveOptions.reduce((acc, o) => acc + o.netAmount, 0) / totalSaleOptions
+          activeForAvg.reduce((acc, o) => acc + o.netAmount, 0) / activeForAvg.length
         )
       : 0;
 
@@ -348,9 +490,13 @@ export function buildHierarchyFromNormalizedTables(
       totalFamilies,
       totalVariations,
       totalSaleOptions,
+      activeSaleOptions,
+      pausedSaleOptions,
+      pendingActionOptions,
       totalStock,
       totalVisits7d,
       totalSales7d,
+      totalUnits7d,
       totalSales30d,
       overallConversion7d,
       avgNetReceive,

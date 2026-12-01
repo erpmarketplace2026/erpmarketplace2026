@@ -7,6 +7,15 @@
 
 export type MlListingChannel = "classic" | "premium";
 
+export type MlCatalogItemStatus =
+  | "active"
+  | "paused"
+  | "under_review"
+  | "inactive"
+  | "not_yet_active"
+  | "payment_required"
+  | "closed";
+
 export interface MlVariationMlbRef {
   item_id: string;
   clean_digits: string;
@@ -15,6 +24,16 @@ export interface MlVariationMlbRef {
   channel_label: "Clássico" | "Premium";
   catalog_listing: boolean;
   status: string;
+  // Metadados estendidos persistidos também em JSONB para compatibilidade retroativa imediata
+  units_7d?: number;
+  units_30d?: number;
+  missing_video?: boolean;
+  experience_status?: string | null;
+  experience_color?: string | null;
+  experience_score?: number | null;
+  recommendation_title?: string | null;
+  recommendation_action?: string | null;
+  recommendation_button?: string | null;
 }
 
 export interface MlFamilyUpsertInput {
@@ -22,7 +41,7 @@ export interface MlFamilyUpsertInput {
   is_official_family_id: boolean;
   title: string;
   thumbnail_url: string | null;
-  status: "active" | "paused" | "closed";
+  status: "active" | "paused" | "under_review" | "inactive" | "closed";
 }
 
 export interface MlVariationUpsertInput {
@@ -57,13 +76,20 @@ export interface MlSaleOptionUpsertInput {
   visits_7d: number;
   sales_7d: number;
   sales_30d: number;
+  units_7d?: number;
+  units_30d?: number;
   sold_quantity: number;
   conversion_rate_7d: number;
   health_score: number | null;
   pending_goals_count: number;
   recommendation_title: string | null;
   recommendation_action: string | null;
-  status: "active" | "paused" | "under_review" | "closed";
+  recommendation_button?: string | null;
+  missing_video?: boolean;
+  experience_status?: string | null;
+  experience_color?: string | null;
+  experience_score?: number | null;
+  status: MlCatalogItemStatus;
   sub_status: string | null;
   permalink: string;
   thumbnail_url: string | null;
@@ -115,12 +141,19 @@ export interface MlSaleOptionDbRow {
   visits_7d: number;
   sales_7d: number;
   sales_30d: number;
+  units_7d?: number;
+  units_30d?: number;
   sold_quantity: number;
   conversion_rate_7d: number;
   health_score: number | null;
   pending_goals_count: number;
   recommendation_title: string | null;
   recommendation_action: string | null;
+  recommendation_button?: string | null;
+  missing_video?: boolean;
+  experience_status?: string | null;
+  experience_color?: string | null;
+  experience_score?: number | null;
   status: string;
   sub_status: string | null;
   permalink: string;
@@ -132,9 +165,13 @@ export interface MlCatalogKpis {
   totalFamilies: number;
   totalVariations: number;
   totalSaleOptions: number;
+  activeSaleOptions: number;
+  pausedSaleOptions: number;
+  pendingActionOptions: number;
   totalStock: number;
   totalVisits7d: number;
   totalSales7d: number;
+  totalUnits7d: number;
   totalSales30d: number;
   overallConversion7d: number;
   avgNetReceive: number;

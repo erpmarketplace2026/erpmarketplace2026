@@ -213,6 +213,24 @@ export async function syncListingsStockInCatalog(params: {
 
         if (!error) updatedCount += 1;
       }
+
+      // Mantém também a hierarquia de 3 níveis (`ml_sale_options` + `ml_variations`) sincronizada em tempo real
+      const liveAvail = Math.max(0, Number(body.available_quantity ?? 0));
+      const liveSold = Math.max(0, Number(body.sold_quantity ?? 0));
+      const liveStatus = mapMlListingStatus(body.status);
+      const { data: optRow } = await admin
+        .from("ml_sale_options")
+        .update({ sold_quantity: liveSold, status: liveStatus })
+        .eq("item_id", mlbKey)
+        .select("user_product_id")
+        .maybeSingle();
+
+      if (optRow?.user_product_id) {
+        await admin
+          .from("ml_variations")
+          .update({ available_quantity: liveAvail })
+          .eq("user_product_id", String(optRow.user_product_id));
+      }
     }
   }
 
