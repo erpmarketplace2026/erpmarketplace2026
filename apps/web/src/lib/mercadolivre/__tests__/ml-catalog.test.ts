@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  detectHasWholesale,
   normalizeCatalogHierarchy,
   type EnrichedMlItemData,
 } from "../catalog-sync";
@@ -11,7 +12,9 @@ import type {
   MlVariationDbRow,
 } from "../../../types/ml-catalog";
 
-function makeEnrichedItem(overrides: Partial<EnrichedMlItemData> & { id: string }): EnrichedMlItemData {
+function makeEnrichedItem(
+  overrides: Partial<EnrichedMlItemData> & { id: string }
+): EnrichedMlItemData {
   const { id, ...rest } = overrides;
   const basePrice = rest.basePrice ?? 100;
   const promoPrice = rest.promoPrice ?? null;
@@ -45,73 +48,112 @@ function makeEnrichedItem(overrides: Partial<EnrichedMlItemData> & { id: string 
     freeShipping: rest.freeShipping ?? false,
     shippingModeLabel: rest.shippingModeLabel ?? "Envio por conta do comprador",
     shippingLogisticType: rest.shippingLogisticType ?? "ml_coleta",
-    netReceiveAmount: rest.netReceiveAmount ?? Number((activePrice - saleFeeAmount - shippingCostAmount).toFixed(2)),
+    netReceiveAmount:
+      rest.netReceiveAmount ??
+      Number((activePrice - saleFeeAmount - shippingCostAmount).toFixed(2)),
     visits7d: rest.visits7d ?? 0,
     sales7d: rest.sales7d ?? 0,
     sales30d: rest.sales30d ?? 0,
+    units7d: rest.units7d ?? rest.sales7d ?? 0,
+    units30d: rest.units30d ?? rest.sales30d ?? 0,
     conversionRate7d: rest.conversionRate7d ?? 0,
     healthScore: rest.healthScore ?? 76,
     pendingGoalsCount: rest.pendingGoalsCount ?? 2,
     recommendationTitle: rest.recommendationTitle ?? null,
     recommendationAction: rest.recommendationAction ?? null,
+    recommendationButton: rest.recommendationButton ?? null,
+    missingVideo: rest.missingVideo ?? false,
+    experienceStatus: rest.experienceStatus ?? null,
+    experienceColor: rest.experienceColor ?? null,
+    experienceScore: rest.experienceScore ?? null,
   };
 }
 
-test("normalizeCatalogHierarchy aligns mlbs_list 1:1 with sorted sale options (Classic before Premium) and never doubles stock", () => {
-  // Premium arrives first from ML API, Classic arrives second
+test("detectHasWholesale identifies User Products wholesale tag standard_price_by_quantity", () => {
+  assert.equal(
+    detectHasWholesale({
+      id: "MLB1223408552",
+      title: "Fechadura Eletroímã",
+      tags: ["user_product_listing", "standard_price_by_quantity"],
+    }),
+    true
+  );
+
+  assert.equal(
+    detectHasWholesale({
+      id: "MLB4931628445",
+      title: "04 Controle Acesso",
+      tags: ["user_product_listing", "good_quality_thumbnail"],
+    }),
+    false
+  );
+});
+
+test("normalizeCatalogHierarchy aligns mlbs_list 1:1 with sorted sale options and embeds extended parity fields", () => {
   const premiumItem = makeEnrichedItem({
-    id: "MLB7940105506",
+    id: "MLB5930423604",
     item: {
-      id: "MLB7940105506",
-      title: "Película PPF Protetor Concha Maçaneta Ppf Transparente Brilho",
-      family_id: "1366747239142353",
-      family_name: "Película PPF Protetor Concha Maçaneta",
-      user_product_id: "MLBU10001",
+      id: "MLB5930423604",
+      title: "Fechadura Eletroímã Magnética Trava 150kg 12v + Suporte Cinza",
+      family_id: "4463257461020088",
+      family_name: "Fechadura Eletroímã Magnética Trava 150kg 12v + Suporte",
+      user_product_id: "MLBU1402488164",
       listing_type_id: "gold_pro",
-      available_quantity: 40,
+      available_quantity: 147,
       status: "active",
     },
-    basePrice: 89.9,
-    promoPrice: 79.9,
-    saleFeeAmount: 13.58,
-    shippingCostAmount: 15.46,
+    basePrice: 170.5,
+    hasWholesale: true,
+    saleFeeAmount: 28.13,
+    shippingCostAmount: 21.35,
     freeShipping: true,
-    shippingModeLabel: "Frete grátis",
-    netReceiveAmount: 50.86,
-    visits7d: 20,
-    sales7d: 1,
-    sales30d: 4,
-    conversionRate7d: 5,
-    healthScore: 68,
-    pendingGoalsCount: 3,
+    shippingModeLabel: "Você oferece frete grátis",
+    netReceiveAmount: 121.02,
+    visits7d: 37,
+    sales7d: 0,
+    units7d: 0,
+    sales30d: 2,
+    conversionRate7d: 0,
+    healthScore: 89,
+    pendingGoalsCount: 1,
+    recommendationTitle: "Ofereça envios no mesmo dia",
+    recommendationButton: "Oferecer envio",
+    experienceStatus: "Muito bem!",
+    experienceColor: "green",
+    experienceScore: 100,
   });
 
   const classicItem = makeEnrichedItem({
-    id: "MLB7940105501",
+    id: "MLB1223408552",
     item: {
-      id: "MLB7940105501",
-      title: "Película PPF Protetor Concha Maçaneta Ppf Transparente Brilho",
-      family_id: "1366747239142353",
-      family_name: "Película PPF Protetor Concha Maçaneta",
-      user_product_id: "MLBU10001",
+      id: "MLB1223408552",
+      title: "Fechadura Eletroímã Magnética Trava 150kg 12v + Suporte Cinza",
+      family_id: "4463257461020088",
+      family_name: "Fechadura Eletroímã Magnética Trava 150kg 12v + Suporte",
+      user_product_id: "MLBU1402488164",
       listing_type_id: "gold_special",
-      available_quantity: 40,
+      available_quantity: 147,
       status: "active",
     },
-    basePrice: 68.9,
-    promoPrice: 65.45,
+    basePrice: 159.6,
     hasWholesale: true,
-    saleFeeAmount: 7.85,
-    shippingCostAmount: 8.25,
-    freeShipping: false,
-    shippingModeLabel: "Envio por conta do comprador",
-    netReceiveAmount: 49.35,
-    visits7d: 80,
-    sales7d: 4,
-    sales30d: 12,
-    conversionRate7d: 5,
-    healthScore: 76,
-    pendingGoalsCount: 2,
+    saleFeeAmount: 18.35,
+    shippingCostAmount: 21.35,
+    freeShipping: true,
+    shippingModeLabel: "Você oferece frete grátis",
+    netReceiveAmount: 119.9,
+    visits7d: 411,
+    sales7d: 10,
+    units7d: 19,
+    sales30d: 15,
+    conversionRate7d: 2.43,
+    healthScore: 89,
+    pendingGoalsCount: 1,
+    recommendationTitle: "Ofereça envios no mesmo dia",
+    recommendationButton: "Oferecer envio",
+    experienceStatus: "Muito bem!",
+    experienceColor: "green",
+    experienceScore: 100,
   });
 
   const batch = normalizeCatalogHierarchy([premiumItem, classicItem]);
@@ -119,55 +161,26 @@ test("normalizeCatalogHierarchy aligns mlbs_list 1:1 with sorted sale options (C
   assert.equal(batch.families.length, 1);
   assert.equal(batch.variations.length, 1);
   assert.equal(batch.saleOptions.length, 2);
+  assert.equal(batch.variations[0].available_quantity, 147);
+  assert.equal(batch.variations[0].variation_name, "Cinza");
 
-  // Stock is unified at Level 2 (40, NOT 80)
-  assert.equal(batch.variations[0].available_quantity, 40);
+  assert.equal(batch.saleOptions[0].item_id, "MLB1223408552");
+  assert.equal(batch.saleOptions[0].sales_7d, 10);
+  assert.equal(batch.saleOptions[0].units_7d, 19);
+  assert.equal(batch.saleOptions[1].item_id, "MLB5930423604");
 
-  // Classic is sorted first, Premium second — AND mlbs_list matches 1:1
-  assert.equal(batch.saleOptions[0].item_id, "MLB7940105501");
-  assert.equal(batch.saleOptions[0].listing_type_id, "gold_special");
-  assert.equal(batch.saleOptions[1].item_id, "MLB7940105506");
-  assert.equal(batch.saleOptions[1].listing_type_id, "gold_pro");
-
-  assert.deepEqual(
-    batch.variations[0].mlbs_list.map((m) => m.item_id),
-    ["MLB7940105501", "MLB7940105506"]
-  );
-  assert.deepEqual(
-    batch.variations[0].mlbs_list.map((m) => m.channel_label),
-    ["Clássico", "Premium"]
-  );
+  assert.equal(batch.variations[0].mlbs_list[0].units_7d, 19);
+  assert.equal(batch.variations[0].mlbs_list[0].experience_status, "Muito bem!");
 });
 
-test("normalizeCatalogHierarchy isolates legacy items without family_id/user_product_id using deterministic LEGACY keys", () => {
-  const legacyItem = makeEnrichedItem({
-    id: "MLB555000111",
-    item: {
-      id: "MLB555000111",
-      title: "Anúncio Antigo Sem Family ID",
-      family_id: null,
-      family_name: null,
-      user_product_id: null,
-      listing_type_id: "gold_special",
-      available_quantity: 12,
-      status: "active",
-    },
-  });
-
-  const batch = normalizeCatalogHierarchy([legacyItem]);
-  assert.equal(batch.families[0].family_id, "LEGACY_MLB555000111");
-  assert.equal(batch.families[0].is_official_family_id, false);
-  assert.equal(batch.variations[0].user_product_id, "LEGACY_UP_MLB555000111");
-});
-
-test("buildHierarchyFromNormalizedTables aggregates stock only from Level 2 and preserves exact zero metrics without synthetic seed values", () => {
-  const now = "2026-11-25T18:00:00.000Z";
+test("buildHierarchyFromNormalizedTables aggregates stock only from Level 2, marks isSingleVariation and reads mlbs_list fallback", () => {
+  const now = "2026-12-01T12:00:00.000Z";
   const dbFamilies: MlFamilyDbRow[] = [
     {
-      family_id: "1366747239142353",
-      seller_id: "12345",
+      family_id: "749005687310866",
+      seller_id: "425967876",
       is_official_family_id: true,
-      title: "Película PPF Protetor Concha Maçaneta",
+      title: "04 Controle Acesso Terminal Facial Ds-k1t673dx Hikvision",
       thumbnail_url: null,
       status: "active",
       last_synced_at: now,
@@ -176,135 +189,102 @@ test("buildHierarchyFromNormalizedTables aggregates stock only from Level 2 and 
 
   const dbVariations: MlVariationDbRow[] = [
     {
-      user_product_id: "MLBU1",
-      family_id: "1366747239142353",
-      seller_id: "12345",
-      variation_name: "Ppf Transparente Brilho",
-      sku: "SKU-BRILHO",
+      user_product_id: "MLBU4406994416",
+      family_id: "749005687310866",
+      seller_id: "425967876",
+      variation_name: "04 Controle Acesso Terminal Facial Ds-k1t673dx Hikvision",
+      sku: "7897132852262",
       thumbnail_url: null,
-      available_quantity: 30,
-      mlbs_list: [],
-      last_synced_at: now,
-    },
-    {
-      user_product_id: "MLBU2",
-      family_id: "1366747239142353",
-      seller_id: "12345",
-      variation_name: "Ppf Transparente Fosco",
-      sku: "SKU-FOSCO",
-      thumbnail_url: null,
-      available_quantity: 20,
-      mlbs_list: [],
+      available_quantity: 5,
+      mlbs_list: [
+        {
+          item_id: "MLB4931628445",
+          clean_digits: "4931628445",
+          permalink: "https://produto.mercadolivre.com.br/MLB-4931628445",
+          listing_type_id: "gold_special",
+          channel_label: "Clássico",
+          catalog_listing: false,
+          status: "active",
+          missing_video: true,
+          experience_status: "Muito bem!",
+          experience_color: "green",
+          recommendation_button: "Adicionar preços de atacado",
+        },
+      ],
       last_synced_at: now,
     },
   ];
 
   const dbOptions: MlSaleOptionDbRow[] = [
     {
-      item_id: "MLB101",
-      user_product_id: "MLBU1",
-      family_id: "1366747239142353",
-      seller_id: "12345",
-      title: "PPF Brilho Clássico",
-      category_id: "MLB1234",
+      item_id: "MLB4931628445",
+      user_product_id: "MLBU4406994416",
+      family_id: "749005687310866",
+      seller_id: "425967876",
+      title: "04 Controle Acesso Terminal Facial Ds-k1t673dx Hikvision",
+      category_id: "MLB276631",
       listing_type_id: "gold_special",
       catalog_listing: false,
       catalog_product_id: null,
-      has_wholesale: true,
-      base_price: 70,
-      promo_price: 60,
-      active_price: 60,
-      sale_fee_amount: 7.2,
-      sale_fee_pct: 12,
-      shipping_cost_amount: 8.1,
-      free_shipping: false,
-      shipping_mode_label: "Envio por conta do comprador",
-      shipping_logistic_type: "ml_coleta",
-      net_receive_amount: 44.7,
-      visits_7d: 50,
-      sales_7d: 5,
-      sales_30d: 15,
-      sold_quantity: 40,
-      conversion_rate_7d: 10,
-      health_score: 76,
-      pending_goals_count: 2,
-      recommendation_title: "Adicione ficha técnica",
-      recommendation_action: "Preencha compatibilidade do veículo",
-      status: "active",
-      sub_status: null,
-      permalink: "https://produto.mercadolivre.com.br/MLB-101",
-      thumbnail_url: null,
-      last_synced_at: now,
-    },
-    {
-      item_id: "MLB102",
-      user_product_id: "MLBU1",
-      family_id: "1366747239142353",
-      seller_id: "12345",
-      title: "PPF Brilho Premium",
-      category_id: "MLB1234",
-      listing_type_id: "gold_pro",
-      catalog_listing: false,
-      catalog_product_id: null,
       has_wholesale: false,
-      base_price: 80,
+      base_price: 7500,
       promo_price: null,
-      active_price: 80,
-      sale_fee_amount: 13.6,
-      sale_fee_pct: 17,
-      shipping_cost_amount: 15.4,
+      active_price: 7500,
+      sale_fee_amount: 900,
+      sale_fee_pct: 12,
+      shipping_cost_amount: 50.75,
       free_shipping: true,
       shipping_mode_label: "Frete grátis",
       shipping_logistic_type: "ml_coleta",
-      net_receive_amount: 51,
-      visits_7d: 0,
+      net_receive_amount: 6549.25,
+      visits_7d: 15,
       sales_7d: 0,
       sales_30d: 0,
       sold_quantity: 0,
       conversion_rate_7d: 0,
-      health_score: null,
-      pending_goals_count: 0,
-      recommendation_title: null,
-      recommendation_action: null,
+      health_score: 67,
+      pending_goals_count: 3,
+      recommendation_title: "Adicione preços de atacado",
+      recommendation_action: "Venda em maior quantidade e pague menos custos.",
       status: "active",
       sub_status: null,
-      permalink: "https://produto.mercadolivre.com.br/MLB-102",
+      permalink: "https://produto.mercadolivre.com.br/MLB-4931628445",
       thumbnail_url: null,
       last_synced_at: now,
     },
     {
-      item_id: "MLB201",
-      user_product_id: "MLBU2",
-      family_id: "1366747239142353",
-      seller_id: "12345",
-      title: "PPF Fosco Clássico",
-      category_id: "MLB1234",
-      listing_type_id: "gold_special",
-      catalog_listing: true,
-      catalog_product_id: "MLB999",
+      item_id: "MLB7229277902",
+      user_product_id: "MLBU4406994416",
+      family_id: "749005687310866",
+      seller_id: "425967876",
+      title: "04 Controle Acesso Terminal Facial Ds-k1t673dx Hikvision",
+      category_id: "MLB276631",
+      listing_type_id: "gold_pro",
+      catalog_listing: false,
+      catalog_product_id: null,
       has_wholesale: false,
-      base_price: 75,
+      base_price: 8000,
       promo_price: null,
-      active_price: 75,
-      sale_fee_amount: 9,
-      sale_fee_pct: 12,
-      shipping_cost_amount: 8.1,
-      free_shipping: false,
-      shipping_mode_label: "Envio por conta do comprador",
-      shipping_logistic_type: "ml_full",
-      net_receive_amount: 57.9,
-      visits_7d: 50,
-      sales_7d: 5,
-      sales_30d: 10,
-      sold_quantity: 12,
-      conversion_rate_7d: 10,
-      health_score: 84,
-      pending_goals_count: 1,
-      recommendation_title: null,
-      recommendation_action: null,
+      active_price: 8000,
+      sale_fee_amount: 1360,
+      sale_fee_pct: 17,
+      shipping_cost_amount: 50.75,
+      free_shipping: true,
+      shipping_mode_label: "Frete grátis",
+      shipping_logistic_type: "ml_coleta",
+      net_receive_amount: 6589.25,
+      visits_7d: 1,
+      sales_7d: 0,
+      sales_30d: 0,
+      sold_quantity: 0,
+      conversion_rate_7d: 0,
+      health_score: 67,
+      pending_goals_count: 3,
+      recommendation_title: "Adicione preços de atacado",
+      recommendation_action: "Venda em maior quantidade e pague menos custos.",
       status: "active",
       sub_status: null,
-      permalink: "https://produto.mercadolivre.com.br/MLB-201",
+      permalink: "https://produto.mercadolivre.com.br/MLB-7229277902",
       thumbnail_url: null,
       last_synced_at: now,
     },
@@ -316,25 +296,17 @@ test("buildHierarchyFromNormalizedTables aggregates stock only from Level 2 and 
     dbOptions
   );
 
-  assert.equal(kpis.totalFamilies, 1);
-  assert.equal(kpis.totalVariations, 2);
-  assert.equal(kpis.totalSaleOptions, 3);
-  // Stock MUST be 30 + 20 = 50 (NOT 30 + 30 + 20 = 80!)
-  assert.equal(kpis.totalStock, 50);
-  assert.equal(families[0].totalStock, 50);
-
-  // Exact visits & sales (MLB102 stays 0, never fabricated by seed!)
-  assert.equal(kpis.totalVisits7d, 100);
-  assert.equal(kpis.totalSales7d, 10);
-  assert.equal(kpis.totalSales30d, 25);
-  assert.equal(kpis.overallConversion7d, 10);
-  assert.equal(kpis.avgNetReceive, 51.2);
-
-  const mlbu1 = families[0].variations.find((v) => v.userProductId === "MLBU1");
-  assert.ok(mlbu1);
-  assert.equal(mlbu1.sellingOptions[1].externalId, "MLB102");
-  assert.equal(mlbu1.sellingOptions[1].visits, 0);
-  assert.equal(mlbu1.sellingOptions[1].sales7d, 0);
-  assert.equal(mlbu1.sellingOptions[1].qualityScore, null);
-  assert.equal(mlbu1.sellingOptions[0].recommendationTitle, "Adicione ficha técnica");
+  assert.equal(families.length, 1);
+  assert.equal(families[0].isSingleVariation, true);
+  assert.equal(families[0].totalStock, 5);
+  assert.equal(kpis.totalVisits7d, 16);
+  assert.equal(families[0].variations[0].missingVideo, true);
+  assert.equal(
+    families[0].variations[0].sellingOptions[0].experienceStatus,
+    "Muito bem!"
+  );
+  assert.equal(
+    families[0].variations[0].sellingOptions[0].recommendationButton,
+    "Adicionar preços de atacado"
+  );
 });

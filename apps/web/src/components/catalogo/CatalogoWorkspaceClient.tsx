@@ -28,23 +28,43 @@ interface CatalogoWorkspaceClientProps {
 
 function computeCatalogKpisForFamilies(list: GroupedFamilyProduct[]): MlCatalogKpis {
   const allOptions = list.flatMap((f) => f.variations.flatMap((v) => v.sellingOptions));
+  const activeSaleOptions = allOptions.filter((o) => o.status === "active").length;
+  const pausedSaleOptions = allOptions.length - activeSaleOptions;
+  const pendingActionOptions = allOptions.filter(
+    (o) =>
+      o.status === "under_review" ||
+      o.status === "inactive" ||
+      o.status === "payment_required" ||
+      Boolean(o.subStatus && o.subStatus.includes("waiting_for_patch")) ||
+      o.objectivesCount > 0
+  ).length;
   const totalVisits7d = allOptions.reduce((acc, o) => acc + o.visits, 0);
   const totalSales7d = allOptions.reduce((acc, o) => acc + o.sales7d, 0);
+  const totalUnits7d = allOptions.reduce((acc, o) => acc + (o.units7d ?? o.sales7d), 0);
   const totalSales30d = allOptions.reduce((acc, o) => acc + o.sales30d, 0);
+
+  const activeForAvg =
+    activeSaleOptions > 0
+      ? allOptions.filter((o) => o.status === "active")
+      : allOptions;
 
   return {
     totalFamilies: list.length,
     totalVariations: list.reduce((acc, f) => acc + f.variations.length, 0),
     totalSaleOptions: allOptions.length,
+    activeSaleOptions,
+    pausedSaleOptions,
+    pendingActionOptions,
     totalStock: list.reduce((acc, f) => acc + f.totalStock, 0),
     totalVisits7d,
     totalSales7d,
+    totalUnits7d,
     totalSales30d,
     overallConversion7d:
       totalVisits7d > 0 ? Number(((totalSales7d / totalVisits7d) * 100).toFixed(1)) : 0,
     avgNetReceive:
-      allOptions.length > 0
-        ? allOptions.reduce((acc, o) => acc + o.netAmount, 0) / allOptions.length
+      activeForAvg.length > 0
+        ? activeForAvg.reduce((acc, o) => acc + o.netAmount, 0) / activeForAvg.length
         : 0,
   };
 }
@@ -62,17 +82,32 @@ export function CatalogoWorkspaceClient({
       counts[s.store_key] = 0;
     }
     for (const fam of families) {
+      const famOptionsCount = fam.variations.reduce(
+        (acc, v) => acc + v.sellingOptions.length,
+        0
+      );
       if (fam.storeKey) {
-        counts[fam.storeKey] = (counts[fam.storeKey] ?? 0) + 1;
+        counts[fam.storeKey] = (counts[fam.storeKey] ?? 0) + famOptionsCount;
       } else if (fam.platform) {
         const samePlat = stores.filter((s) => s.platform === fam.platform);
         if (samePlat.length === 1) {
-          counts[samePlat[0].store_key] = (counts[samePlat[0].store_key] ?? 0) + 1;
+          counts[samePlat[0].store_key] =
+            (counts[samePlat[0].store_key] ?? 0) + famOptionsCount;
         }
       }
     }
     return counts;
   }, [families, stores]);
+
+  const totalAllOptionsCount = useMemo(
+    () =>
+      families.reduce(
+        (acc, f) =>
+          acc + f.variations.reduce((vAcc, v) => vAcc + v.sellingOptions.length, 0),
+        0
+      ),
+    [families]
+  );
 
   const scopedFamilies = useMemo(() => {
     if (selectedStore === "all") return families;
@@ -88,7 +123,6 @@ export function CatalogoWorkspaceClient({
       if (f.sellerId) {
         return f.platform === activeObj.platform && f.sellerId === activeObj.seller_id;
       }
-      // Compatibilidade para anúncios antigos quando havia apenas 1 loja na plataforma
       if (samePlatformCount === 1 && f.platform === activeObj.platform) return true;
       return f.storeName === activeObj.account_name;
     });
@@ -111,33 +145,31 @@ export function CatalogoWorkspaceClient({
   );
 
   return (
-    <div className="max-w-[1650px] mx-auto space-y-4">
-      {/* Barra Fixa Multi-Loja (Lembra última seleção + Isolamento Estrito ou Visão Consolidada) */}
+    <div className="max-w-[1680px] mx-auto space-y-4">
       <StoreScopeBar
         stores={stores}
         selectedStore={selectedStore}
         onSelectStore={setSelectedStore}
         countsByStoreKey={countsByStoreKey}
-        totalConsolidatedCount={families.length}
+        totalConsolidatedCount={totalAllOptionsCount}
         unitLabel="anúncios"
       />
 
-      {/* Header e Ações */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div>
           <h1 className="text-base font-bold text-slate-900 tracking-tight flex items-center gap-2">
-            <Boxes className="w-5 h-5 text-sky-600" />
+            <Boxes className="w-5 h-5 text-[#3483FA]" />
             <span>
               Gestão de Anúncios & Catálogo{" "}
               {activeStoreObj ? `— ${activeStoreObj.account_name}` : "— Todas as Lojas"}
             </span>
           </h1>
           <p className="text-xs text-slate-500">
-            Organização em 3 níveis (Família → Variações / SKU → Opções de Venda) com isolamento
-            estrito por loja ou consolidação multi-canal.
+            Espelho fiel da Central de Vendedores do Mercado Livre (Clássico + Premium, Visitas 7d,
+            Qualidade, Experiência e Atacado).
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-start gap-2">
           <SyncMyListingsButton
             selectedStore={selectedStore}
             selectedStoreLabel={activeStoreObj?.account_name ?? null}
@@ -145,10 +177,10 @@ export function CatalogoWorkspaceClient({
           />
           <Link
             href="/inteligencia"
-            className="px-3 py-1.5 text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded flex items-center gap-1.5 shadow-2xs transition-colors"
+            className="px-3 py-1.5 text-xs font-semibold bg-[#3483FA] hover:bg-[#2968C8] text-white rounded flex items-center gap-1.5 shadow-2xs transition-colors"
           >
             <Zap className="w-3.5 h-3.5" />
-            Inteligência de Negócios & Concorrentes →
+            Inteligência & Buybox →
           </Link>
         </div>
       </div>
@@ -161,38 +193,45 @@ export function CatalogoWorkspaceClient({
             <span>
               Execute{" "}
               <code className="px-1 py-0.5 bg-amber-100 rounded font-mono text-[11px]">
-                20261129170000_multi_store_ml_and_shopee_erp.sql
+                20261201110000_ml_catalog_exact_parity.sql
               </code>{" "}
-              no SQL Editor do Supabase para habilitar todas as tabelas multi-loja.
+              no SQL Editor do Supabase para habilitar todas as colunas dedicadas de paridade ML.
             </span>
           </div>
         </div>
       )}
 
-      {/* Cards de Métricas Isolados pela Loja Ativa (ou Somados em Todas Agrupadas) */}
+      {/* Cards de Métricas */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white border border-[#E2E8F0] p-3 rounded shadow-2xs">
           <div className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
-            <Boxes className="w-3.5 h-3.5 text-sky-600" />
-            Anúncios Principais
+            <Boxes className="w-3.5 h-3.5 text-[#3483FA]" />
+            Total de Anúncios (MLBs)
           </div>
-          <div className="text-xl font-bold text-slate-900 mt-1">{kpis.totalFamilies}</div>
+          <div className="text-xl font-bold text-slate-900 mt-1">
+            {kpis.totalSaleOptions.toLocaleString("pt-BR")}
+          </div>
           <div className="text-[10px] text-slate-500 mt-0.5">
-            {kpis.totalVariations} variações • {kpis.totalSaleOptions} opções
+            <span className="text-emerald-700 font-semibold">
+              {kpis.activeSaleOptions.toLocaleString("pt-BR")} ativos
+            </span>{" "}
+            • {kpis.pausedSaleOptions.toLocaleString("pt-BR")} pausados
           </div>
         </div>
 
         <div className="bg-white border border-[#E2E8F0] p-3 rounded shadow-2xs">
           <div className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
             <Layers className="w-3.5 h-3.5 text-amber-600" />
-            Variações & Estoque
+            Produtos / Estoque Depósito
           </div>
           <div className="text-xl font-bold text-slate-900 mt-1">
-            {kpis.totalVariations}{" "}
-            <span className="text-xs font-normal text-slate-500">var.</span>
+            {kpis.totalFamilies.toLocaleString("pt-BR")}{" "}
+            <span className="text-xs font-normal text-slate-500">
+              ({kpis.totalVariations.toLocaleString("pt-BR")} var.)
+            </span>
           </div>
-          <div className="text-[10px] text-slate-500 mt-0.5">
-            Estoque real: {kpis.totalStock.toLocaleString("pt-BR")} un.
+          <div className="text-[10px] text-slate-600 font-medium mt-0.5">
+            Depósito: {kpis.totalStock.toLocaleString("pt-BR")} un.
           </div>
         </div>
 
@@ -205,30 +244,29 @@ export function CatalogoWorkspaceClient({
             {kpis.totalVisits7d.toLocaleString("pt-BR")}
           </div>
           <div className="text-[10px] text-emerald-600 font-semibold mt-0.5">
-            {activeStoreObj ? `Exclusivo ${activeStoreObj.account_name}` : "Soma das lojas"}
+            {activeStoreObj ? `Loja ${activeStoreObj.account_name}` : "Soma real das lojas"}
           </div>
         </div>
 
         <div className="bg-white border border-[#E2E8F0] p-3 rounded shadow-2xs">
           <div className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
             <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
-            Vendas Últimos 7d / 30d
+            Vendas Pagas (Últ. 7d)
           </div>
           <div className="text-xl font-bold text-slate-900 mt-1">
             {kpis.totalSales7d.toLocaleString("pt-BR")}{" "}
-            <span className="text-xs font-medium text-slate-400">
-              / {kpis.totalSales30d.toLocaleString("pt-BR")} un.
-            </span>
+            <span className="text-xs font-medium text-slate-400">vendas</span>
           </div>
           <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
-            Unidades vendidas da seleção
+            {kpis.totalUnits7d.toLocaleString("pt-BR")} un. em 7d •{" "}
+            {kpis.totalSales30d.toLocaleString("pt-BR")} vendas (30d)
           </div>
         </div>
 
         <div className="bg-white border border-emerald-200 bg-emerald-50/20 p-3 rounded shadow-2xs">
           <div className="text-[11px] font-medium text-emerald-800 flex items-center gap-1">
             <Percent className="w-3.5 h-3.5 text-emerald-600" />
-            Conversão Média (7d)
+            Conversão (Últ. 7d)
           </div>
           <div className="text-xl font-bold text-emerald-900 mt-1">
             {kpis.overallConversion7d.toFixed(1).replace(".", ",")}%
@@ -240,41 +278,39 @@ export function CatalogoWorkspaceClient({
 
         <div className="bg-white border border-[#E2E8F0] p-3 rounded shadow-2xs">
           <div className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
-            <Flame className="w-3.5 h-3.5 text-sky-600" />
+            <Flame className="w-3.5 h-3.5 text-[#3483FA]" />
             Você Recebe (Médio)
           </div>
           <div className="text-xl font-bold text-slate-900 mt-1">
             R$ {kpis.avgNetReceive.toFixed(2).replace(".", ",")}
           </div>
           <div className="text-[10px] text-slate-500 mt-0.5">
-            Líquido médio pós-tarifas
+            Líquido médio dos ativos
           </div>
         </div>
       </div>
 
       {/* Banner Informativo */}
-      <div className="bg-sky-50/60 border border-sky-200 rounded p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
-        <div className="flex items-center gap-2.5">
-          <span className="p-1.5 bg-sky-100 rounded text-sky-700 shrink-0">
-            <Zap className="w-4 h-4" />
+      <div className="bg-sky-50/60 border border-sky-200 rounded p-2.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+        <div className="flex items-center gap-2">
+          <span className="p-1 bg-sky-100 rounded text-[#3483FA] shrink-0">
+            <Zap className="w-3.5 h-3.5" />
           </span>
-          <div>
-            <span className="font-bold text-sky-900">Isolamento Garantido por Loja:</span>
-            <span className="text-sky-700 ml-1">
-              Selecione qualquer pílula no topo para auditar os anúncios apenas daquela loja (ML 1,
-              ML 2 ou Shopee) ou clique em <strong>Todas Agrupadas</strong> para visão geral.
-            </span>
-          </div>
+          <span className="text-slate-700">
+            <strong className="text-slate-900">Paridade Mercado Livre Ativa:</strong> produtos de
+            variação única são exibidos de forma direta e compacta (Clássico + Premium empilhados),
+            e famílias com múltiplas variações abrem em sub-anúncios.
+          </span>
         </div>
         <Link
           href="/inteligencia"
-          className="text-xs font-semibold text-sky-700 hover:text-sky-900 bg-white border border-sky-300 px-3 py-1 rounded shrink-0 flex items-center gap-1 hover:bg-sky-50 transition-colors"
+          className="text-xs font-semibold text-[#3483FA] hover:text-sky-900 bg-white border border-sky-300 px-2.5 py-1 rounded shrink-0 flex items-center gap-1 hover:bg-sky-50 transition-colors"
         >
-          Abrir Inteligência de Negócios <ArrowRight className="w-3.5 h-3.5" />
+          Comparador de Concorrentes <ArrowRight className="w-3.5 h-3.5" />
         </Link>
       </div>
 
-      {/* TABELA HIERÁRQUICA */}
+      {/* TABELA NO PADRÃO CENTRAL DE VENDEDORES DO MERCADO LIVRE */}
       <div className="bg-white border border-[#E2E8F0] rounded shadow-2xs overflow-hidden">
         <MyListingsTable
           families={scopedFamilies}

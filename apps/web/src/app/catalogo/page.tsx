@@ -2,7 +2,11 @@ import React from "react";
 import { Header } from "@/components/layout/Header";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { getAuthContext } from "@/lib/auth/context";
-import { applyTenantFilter, isMissingTableError } from "@/lib/mercadolivre/tenant-scope";
+import {
+  applyTenantFilter,
+  isMissingColumnError,
+  isMissingTableError,
+} from "@/lib/mercadolivre/tenant-scope";
 import {
   buildCanonicalStoreKey,
   getMarketplaceIntegrations,
@@ -12,7 +16,10 @@ import {
   type GroupedFamilyProduct,
   type MyListingItem,
 } from "@/lib/catalogo/mlGroupingEngine";
-import { buildHierarchyFromNormalizedTables } from "@/lib/catalogo/mlCatalogRepository";
+import {
+  buildHierarchyFromNormalizedTables,
+  fetchAllSupabaseRows,
+} from "@/lib/catalogo/mlCatalogRepository";
 import type {
   MlFamilyDbRow,
   MlSaleOptionDbRow,
@@ -21,6 +28,12 @@ import type {
 import { CatalogoWorkspaceClient } from "@/components/catalogo/CatalogoWorkspaceClient";
 
 export const dynamic = "force-dynamic";
+
+const SALE_OPTIONS_COLUMNS_EXTENDED =
+  "item_id, user_product_id, family_id, seller_id, title, category_id, listing_type_id, catalog_listing, catalog_product_id, has_wholesale, base_price, promo_price, active_price, sale_fee_amount, sale_fee_pct, shipping_cost_amount, free_shipping, shipping_mode_label, shipping_logistic_type, net_receive_amount, visits_7d, sales_7d, sales_30d, units_7d, units_30d, sold_quantity, conversion_rate_7d, health_score, pending_goals_count, recommendation_title, recommendation_action, recommendation_button, missing_video, experience_status, experience_color, experience_score, status, sub_status, permalink, thumbnail_url, last_synced_at";
+
+const SALE_OPTIONS_COLUMNS_BASE =
+  "item_id, user_product_id, family_id, seller_id, title, category_id, listing_type_id, catalog_listing, catalog_product_id, has_wholesale, base_price, promo_price, active_price, sale_fee_amount, sale_fee_pct, shipping_cost_amount, free_shipping, shipping_mode_label, shipping_logistic_type, net_receive_amount, visits_7d, sales_7d, sales_30d, sold_quantity, conversion_rate_7d, health_score, pending_goals_count, recommendation_title, recommendation_action, status, sub_status, permalink, thumbnail_url, last_synced_at";
 
 function mapMirrorRowToMyListingItem(
   m: Record<string, unknown>,
@@ -71,7 +84,7 @@ function mapMirrorRowToMyListingItem(
         : externalId
         ? `https://produto.mercadolivre.com.br/${externalId.replace(/^MLB(\d+)/i, "MLB-$1")}`
         : ""),
-    status: String(m.status || "active"),
+    status: String(raw.exact_status || m.status || "active"),
     sold_quantity: Number(m.sold_quantity || 0),
     available_quantity: Number(m.available_quantity || 0),
     visits: Number(m.visits || 0),
@@ -158,41 +171,73 @@ export default async function CatalogoPage() {
       }
     }
 
-    const [familiesRes, variationsRes, optionsRes, mirrorRes] = await Promise.all([
-      applyTenantFilter(
+    const loadSaleOptionsPaginated = async (cols: string) =>
+      fetchAllSupabaseRows<MlSaleOptionDbRow>((from, to) =>
+        applyTenantFilter(
+          supabase
+            .from("ml_sale_options")
+            .select(cols)
+            .neq("status", "closed")
+            .order("item_id", { ascending: true })
+            .range(from, to),
+          ctx
+        ) as unknown as PromiseLike<{
+          data: MlSaleOptionDbRow[] | null;
+          error: { code?: string; message?: string } | null;
+        }>
+      );
+
+    const [familiesRes, variationsRes, initialOptionsRes, mirrorRes] = await Promise.all([
+      fetchAllSupabaseRows<MlFamilyDbRow>((from, to) =>
+        applyTenantFilter(
+          supabase
+            .from("ml_families")
+            .select(
+              "family_id, seller_id, is_official_family_id, title, thumbnail_url, status, last_synced_at"
+            )
+            .neq("status", "closed")
+            .order("family_id", { ascending: true })
+            .range(from, to),
+          ctx
+        ) as unknown as PromiseLike<{
+          data: MlFamilyDbRow[] | null;
+          error: { code?: string; message?: string } | null;
+        }>
+      ),
+      fetchAllSupabaseRows<MlVariationDbRow>((from, to) =>
+        applyTenantFilter(
+          supabase
+            .from("ml_variations")
+            .select(
+              "user_product_id, family_id, seller_id, variation_name, sku, thumbnail_url, available_quantity, mlbs_list, last_synced_at"
+            )
+            .order("user_product_id", { ascending: true })
+            .range(from, to),
+          ctx
+        ) as unknown as PromiseLike<{
+          data: MlVariationDbRow[] | null;
+          error: { code?: string; message?: string } | null;
+        }>
+      ),
+      loadSaleOptionsPaginated(SALE_OPTIONS_COLUMNS_EXTENDED),
+      fetchAllSupabaseRows<Record<string, unknown>>((from, to) =>
         supabase
-          .from("ml_families")
-          .select(
-            "family_id, seller_id, is_official_family_id, title, thumbnail_url, status, last_synced_at"
-          )
+          .from("my_listings")
+          .select("*, products (sku, cost_price)")
+          .eq("user_id", ctx.userId)
           .neq("status", "closed")
-          .order("title", { ascending: true }),
-        ctx
+          .order("id", { ascending: true })
+          .range(from, to) as unknown as PromiseLike<{
+          data: Array<Record<string, unknown>> | null;
+          error: { code?: string; message?: string } | null;
+        }>
       ),
-      applyTenantFilter(
-        supabase
-          .from("ml_variations")
-          .select(
-            "user_product_id, family_id, seller_id, variation_name, sku, thumbnail_url, available_quantity, mlbs_list, last_synced_at"
-          ),
-        ctx
-      ),
-      applyTenantFilter(
-        supabase
-          .from("ml_sale_options")
-          .select(
-            "item_id, user_product_id, family_id, seller_id, title, category_id, listing_type_id, catalog_listing, catalog_product_id, has_wholesale, base_price, promo_price, active_price, sale_fee_amount, sale_fee_pct, shipping_cost_amount, free_shipping, shipping_mode_label, shipping_logistic_type, net_receive_amount, visits_7d, sales_7d, sales_30d, sold_quantity, conversion_rate_7d, health_score, pending_goals_count, recommendation_title, recommendation_action, status, sub_status, permalink, thumbnail_url, last_synced_at"
-          )
-          .neq("status", "closed"),
-        ctx
-      ),
-      supabase
-        .from("my_listings")
-        .select("*, products (sku, cost_price)")
-        .eq("user_id", ctx.userId)
-        .neq("status", "closed")
-        .order("created_at", { ascending: false }),
     ]);
+
+    const optionsRes =
+      initialOptionsRes.error && isMissingColumnError(initialOptionsRes.error)
+        ? await loadSaleOptionsPaginated(SALE_OPTIONS_COLUMNS_BASE)
+        : initialOptionsRes;
 
     const normalizedSellerIds = new Set<string>();
 
@@ -206,23 +251,22 @@ export default async function CatalogoPage() {
       !familiesRes.error &&
       !variationsRes.error &&
       !optionsRes.error &&
-      (familiesRes.data?.length || 0) > 0
+      familiesRes.data.length > 0
     ) {
-      for (const f of familiesRes.data ?? []) {
+      for (const f of familiesRes.data) {
         if (f.seller_id) normalizedSellerIds.add(String(f.seller_id));
       }
       const normalizedView = buildHierarchyFromNormalizedTables(
-        (familiesRes.data || []) as MlFamilyDbRow[],
-        (variationsRes.data || []) as MlVariationDbRow[],
-        (optionsRes.data || []) as MlSaleOptionDbRow[],
+        familiesRes.data,
+        variationsRes.data,
+        optionsRes.data,
         mlAccountNameBySellerId
       );
       families.push(...normalizedView.families);
     }
 
-    // Inclui anúncios de TODAS as lojas Shopee + qualquer loja ML que ainda esteja apenas no espelho `my_listings`
-    if (mirrorRes.data && mirrorRes.data.length > 0) {
-      const complementRows = (mirrorRes.data as Array<Record<string, unknown>>).filter((m) => {
+    if (mirrorRes.data.length > 0) {
+      const complementRows = mirrorRes.data.filter((m) => {
         const plat = String(m.platform || "mercadolivre");
         if (plat === "shopee") return true;
         const raw =
