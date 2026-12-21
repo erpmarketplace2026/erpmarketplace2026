@@ -167,9 +167,26 @@ export async function syncListingsStockInCatalog(params: {
       params.tokenRef
     );
 
-    if (!res.ok || !Array.isArray(res.data)) continue;
+    const resolvedEntries: Array<{ code?: number; body?: LiveItemStockBody }> = [];
+    if (res.ok && Array.isArray(res.data)) {
+      resolvedEntries.push(...res.data);
+    } else {
+      // Fallback individual caso `/items?ids=` retorne HTTP 403 ResourceDeprecated
+      for (const singleMlb of batch) {
+        const singleRes = await mlReadOnlyGet<LiveItemStockBody>(
+          `${ML_API_BASE}/items/${encodeURIComponent(singleMlb)}?attributes=id,available_quantity,sold_quantity,status,variations`,
+          params.account,
+          params.tokenRef
+        );
+        if (singleRes.ok && singleRes.data?.id) {
+          resolvedEntries.push({ code: 200, body: singleRes.data });
+        }
+      }
+    }
 
-    for (const entry of res.data) {
+    if (resolvedEntries.length === 0) continue;
+
+    for (const entry of resolvedEntries) {
       const body = entry?.body;
       if (entry?.code !== 200 || !body?.id) continue;
       const mlbKey = body.id.toUpperCase();

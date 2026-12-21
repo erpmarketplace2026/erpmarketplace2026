@@ -108,6 +108,7 @@ export function SyncMyListingsButton({
       // Etapa 2: Sincronização progressiva de lotes completos por Família (zero timeout na Vercel)
       for (const account of accounts) {
         const syncedIdsForAccount: string[] = [];
+        const failedIdsForAccount: string[] = [];
 
         for (let bIdx = 0; bIdx < account.batches.length; bIdx++) {
           if (abortRef.current) break;
@@ -122,6 +123,29 @@ export function SyncMyListingsButton({
             totalBatches: grandTotalBatches,
           });
 
+          // Envia apenas as métricas de vendas relativas aos itens deste lote (payload enxuto < 1KB)
+          const scopedOrderMetrics: SerializedOrderMetrics = {
+            sales7d: {},
+            sales30d: {},
+            units7d: {},
+            units30d: {},
+          };
+          for (const id of batchIds) {
+            const key = id.toUpperCase();
+            if (account.orderMetrics?.sales7d?.[key] !== undefined) {
+              scopedOrderMetrics.sales7d[key] = account.orderMetrics.sales7d[key];
+            }
+            if (account.orderMetrics?.sales30d?.[key] !== undefined) {
+              scopedOrderMetrics.sales30d[key] = account.orderMetrics.sales30d[key];
+            }
+            if (account.orderMetrics?.units7d?.[key] !== undefined) {
+              scopedOrderMetrics.units7d[key] = account.orderMetrics.units7d[key];
+            }
+            if (account.orderMetrics?.units30d?.[key] !== undefined) {
+              scopedOrderMetrics.units30d[key] = account.orderMetrics.units30d[key];
+            }
+          }
+
           const batchRes = await fetch("/api/my-listings/sync", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -129,7 +153,7 @@ export function SyncMyListingsButton({
               mode: "batch",
               sellerAccountId: account.sellerId,
               itemIds: batchIds,
-              orderMetrics: account.orderMetrics,
+              orderMetrics: scopedOrderMetrics,
             }),
           });
           const batchJson = await batchRes.json();
@@ -148,6 +172,9 @@ export function SyncMyListingsButton({
 
           if (Array.isArray(batchJson.syncedItemIds)) {
             syncedIdsForAccount.push(...batchJson.syncedItemIds);
+          }
+          if (Array.isArray(batchJson.failedItemIds)) {
+            failedIdsForAccount.push(...batchJson.failedItemIds);
           }
 
           setProgress({
@@ -178,6 +205,8 @@ export function SyncMyListingsButton({
               mode: "finalize",
               sellerAccountId: account.sellerId,
               syncedItemIds: syncedIdsForAccount,
+              failedItemIds: failedIdsForAccount,
+              plannedTotal: account.totalItems,
             }),
           });
         }

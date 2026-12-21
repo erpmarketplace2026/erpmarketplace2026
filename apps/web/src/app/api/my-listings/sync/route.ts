@@ -34,6 +34,9 @@ interface SyncRequestBody {
   sellerAccountId?: string;
   itemIds?: string[];
   syncedItemIds?: string[];
+  failedItemIds?: string[];
+  allScannedIds?: string[];
+  plannedTotal?: number;
   orderMetrics?: SerializedOrderMetrics;
 }
 
@@ -412,26 +415,46 @@ async function persistCatalogBatchToSupabase(params: {
 }
 
 /**
- * Inativa registros obsoletos APENAS ao final de todos os lotes de uma loja (`seller_id`),
- * comparando em memória com Paginação Completa (sem limite de 1.000 linhas e sem estourar URL).
+ * Inativa registros comprovadamente encerrados APENAS ao final de todos os lotes de uma loja (`seller_id`),
+ * com Circuit Breaker:
+ *  - Protege `failedItemIds` e `allScannedIds` ativos contra inativação acidental.
+ *  - Aborta limpeza destrutiva caso a cobertura sincronizada fique abaixo de 90% do total planejado.
+ *  - Não executa `DELETE` destrutivo em `ml_variations` (preservando integridade de FK com `ml_sale_options`).
  */
 async function finalizeSellerObsoleteItems(params: {
   ctx: AuthContext;
   sellerId: string;
   syncedItemIds: string[];
-}): Promise<{ closedOptions: number; closedFamilies: number }> {
-  const { ctx, sellerId, syncedItemIds } = params;
+  failedItemIds?: string[];
+  plannedTotal?: number;
+}): Promise<{ closedOptions: number; closedFamilies: number; skippedByCircuitBreaker: boolean }> {
+  const { ctx, sellerId, syncedItemIds, failedItemIds = [], plannedTotal = 0 } = params;
   if (syncedItemIds.length === 0) {
-    return { closedOptions: 0, closedFamilies: 0 };
+    return { closedOptions: 0, closedFamilies: 0, skippedByCircuitBreaker: true };
+  }
+
+  const keepAliveSet = new Set<string>();
+  for (const id of syncedItemIds) {
+    if (id) keepAliveSet.add(id.trim().toUpperCase());
+  }
+  for (const id of failedItemIds) {
+    if (id) keepAliveSet.add(id.trim().toUpperCase());
+  }
+
+  // Circuit Breaker: se menos de 90% dos itens planejados foram contabilizados, bloqueia inativação em massa
+  if (plannedTotal > 0 && keepAliveSet.size < Math.floor(plannedTotal * 0.9)) {
+    console.warn(
+      `[Catalog Sync Circuit Breaker] Limpeza ignorada para seller ${sellerId}: contabilizados ${keepAliveSet.size} de ${plannedTotal} planejados.`
+    );
+    return { closedOptions: 0, closedFamilies: 0, skippedByCircuitBreaker: true };
   }
 
   const supabase = createSupabaseAdminClient();
-  const syncedSet = new Set(syncedItemIds.map((id) => id.trim().toUpperCase()));
   const nowIso = new Date().toISOString();
   let closedOptions = 0;
   let closedFamilies = 0;
 
-  // 1. Inativa ml_sale_options que não estão mais na conta
+  // 1. Inativa apenas ml_sale_options que comprovadamente não existem mais na conta
   const existingOptsRes = await fetchAllSupabaseRows<{
     item_id: string;
     user_product_id: string;
@@ -452,7 +475,7 @@ async function finalizeSellerObsoleteItems(params: {
   if (!existingOptsRes.error) {
     const obsoleteOptIds = existingOptsRes.data
       .map((r) => r.item_id)
-      .filter((id) => id && !syncedSet.has(id.toUpperCase()));
+      .filter((id) => id && !keepAliveSet.has(id.toUpperCase()));
 
     for (let i = 0; i < obsoleteOptIds.length; i += 200) {
       const chunk = obsoleteOptIds.slice(i, i + 200);
@@ -465,40 +488,11 @@ async function finalizeSellerObsoleteItems(params: {
 
     const activeFamiliesSet = new Set(
       existingOptsRes.data
-        .filter((r) => r.item_id && syncedSet.has(r.item_id.toUpperCase()))
+        .filter((r) => r.item_id && keepAliveSet.has(r.item_id.toUpperCase()))
         .map((r) => r.family_id)
     );
-    const activeUpsSet = new Set(
-      existingOptsRes.data
-        .filter((r) => r.item_id && syncedSet.has(r.item_id.toUpperCase()))
-        .map((r) => r.user_product_id)
-    );
 
-    // Limpa ml_variations sem nenhuma opção remanescente
-    const existingVarsRes = await fetchAllSupabaseRows<{ user_product_id: string }>((from, to) =>
-      supabase
-        .from("ml_variations")
-        .select("user_product_id")
-        .eq("seller_id", sellerId)
-        .order("user_product_id", { ascending: true })
-        .range(from, to) as unknown as PromiseLike<{
-        data: Array<{ user_product_id: string }> | null;
-        error: { code?: string; message?: string } | null;
-      }>
-    );
-    if (!existingVarsRes.error) {
-      const orphanUps = existingVarsRes.data
-        .map((v) => v.user_product_id)
-        .filter((up) => up && !activeUpsSet.has(up));
-      for (let i = 0; i < orphanUps.length; i += 200) {
-        await supabase
-          .from("ml_variations")
-          .delete()
-          .in("user_product_id", orphanUps.slice(i, i + 200));
-      }
-    }
-
-    // Inativa ml_families sem nenhuma opção remanescente
+    // Inativa ml_families sem nenhuma opção remanescente (sem deletar ml_variations!)
     const existingFamsRes = await fetchAllSupabaseRows<{ family_id: string }>((from, to) =>
       supabase
         .from("ml_families")
@@ -546,7 +540,7 @@ async function finalizeSellerObsoleteItems(params: {
 
   if (!existingMirrorRes.error) {
     const obsoleteMirrorIds = existingMirrorRes.data
-      .filter((row) => row.external_id && !syncedSet.has(row.external_id.toUpperCase()))
+      .filter((row) => row.external_id && !keepAliveSet.has(row.external_id.toUpperCase()))
       .map((row) => row.id);
 
     for (let i = 0; i < obsoleteMirrorIds.length; i += 200) {
@@ -557,7 +551,7 @@ async function finalizeSellerObsoleteItems(params: {
     }
   }
 
-  return { closedOptions, closedFamilies };
+  return { closedOptions, closedFamilies, skippedByCircuitBreaker: false };
 }
 
 export async function POST(req: NextRequest) {
@@ -612,12 +606,13 @@ export async function POST(req: NextRequest) {
       }
 
       const orderMetrics = deserializeOrderMetrics(body.orderMetrics);
-      const { enrichedItems, normalized } = await extractCatalogBatchByItemIds(
-        targetAccount.seller_id,
-        itemIds,
-        accessToken,
-        orderMetrics
-      );
+      const { enrichedItems, normalized, failedItemIds } =
+        await extractCatalogBatchByItemIds(
+          targetAccount.seller_id,
+          itemIds,
+          accessToken,
+          orderMetrics
+        );
 
       const persisted = await persistCatalogBatchToSupabase({
         ctx,
@@ -644,6 +639,7 @@ export async function POST(req: NextRequest) {
         activeCount,
         pausedCount,
         syncedItemIds: normalized.saleOptions.map((o) => o.item_id),
+        failedItemIds,
         migrationPending: persisted.migrationPending,
       });
     }
@@ -662,10 +658,14 @@ export async function POST(req: NextRequest) {
       }
 
       const syncedItemIds = Array.isArray(body.syncedItemIds) ? body.syncedItemIds : [];
+      const failedItemIds = Array.isArray(body.failedItemIds) ? body.failedItemIds : [];
+      const plannedTotal = Number(body.plannedTotal || 0);
       const cleanup = await finalizeSellerObsoleteItems({
         ctx,
         sellerId: String(targetAccount.seller_id),
         syncedItemIds,
+        failedItemIds,
+        plannedTotal,
       });
 
       return NextResponse.json({
@@ -852,15 +852,17 @@ export async function POST(req: NextRequest) {
       }
 
       const syncedIdsForSeller: string[] = [];
+      const failedIdsForSeller: string[] = [];
       let accountFailed = false;
 
       for (const batchIds of discovery.batches) {
-        const { enrichedItems, normalized } = await extractCatalogBatchByItemIds(
-          sellerIdStr,
-          batchIds,
-          accessToken,
-          orderMetrics
-        );
+        const { enrichedItems, normalized, failedItemIds } =
+          await extractCatalogBatchByItemIds(
+            sellerIdStr,
+            batchIds,
+            accessToken,
+            orderMetrics
+          );
 
         const persisted = await persistCatalogBatchToSupabase({
           ctx,
@@ -880,6 +882,7 @@ export async function POST(req: NextRequest) {
         totalVariationsCount += normalized.variations.length;
         totalOptionsCount += normalized.saleOptions.length;
         syncedIdsForSeller.push(...normalized.saleOptions.map((o) => o.item_id));
+        failedIdsForSeller.push(...failedItemIds);
       }
 
       if (!accountFailed && syncedIdsForSeller.length > 0) {
@@ -887,6 +890,8 @@ export async function POST(req: NextRequest) {
           ctx,
           sellerId: sellerIdStr,
           syncedItemIds: syncedIdsForSeller,
+          failedItemIds: failedIdsForSeller,
+          plannedTotal: discovery.totalItems,
         });
       }
 

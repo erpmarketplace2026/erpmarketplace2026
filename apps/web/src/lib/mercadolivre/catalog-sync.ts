@@ -732,10 +732,31 @@ export async function fetchAllSellerItemIds(
   return { itemIds: Array.from(uniqueIds) };
 }
 
+async function fetchSingleItemSafe(
+  itemId: string,
+  accessToken: string,
+  querySuffix = "include_attributes=all"
+): Promise<{ kind: "ok"; body: MlItemRaw } | { kind: "closed" } | { kind: "failed" }> {
+  const url = `${ML_API_BASE}/items/${encodeURIComponent(itemId)}${
+    querySuffix ? `?${querySuffix}` : ""
+  }`;
+  const res = await fetchMlWithRetry(url, accessToken, 3).catch(() => null);
+  if (!res) return { kind: "failed" };
+  if (res.status === 404) return { kind: "closed" };
+  if (!res.ok) return { kind: "failed" };
+
+  const body = (await res.json().catch(() => null)) as MlItemRaw | null;
+  if (!body || !body.id) return { kind: "failed" };
+  if (String(body.status || "").toLowerCase() === "closed") {
+    return { kind: "closed" };
+  }
+  return { kind: "ok", body };
+}
+
 /**
  * Descobre 100% dos anúncios da conta (excluindo apenas `closed`) e os agrupa em lotes
- * alinhados estritamente por `family_id`, impedindo que opções irmãs (Clássico e Premium
- * da mesma família) caiam em requisições separadas.
+ * alinhados estritamente por `family_id`, com fallback automático para `GET /items/{id}`
+ * caso o Mercado Livre bloqueie rajadas de Multiget (`/items?ids=`) com HTTP 403 ResourceDeprecated.
  */
 export async function discoverSellerFamilyBatches(
   sellerId: string | number,
@@ -743,16 +764,23 @@ export async function discoverSellerFamilyBatches(
   targetBatchSize = 90
 ): Promise<{
   totalItems: number;
+  allScannedItemIds: string[];
   allValidItemIds: string[];
   batches: string[][];
   authFailedStatus?: number;
 }> {
   const { itemIds, authFailedStatus } = await fetchAllSellerItemIds(sellerId, accessToken);
   if (authFailedStatus && itemIds.length === 0) {
-    return { totalItems: 0, allValidItemIds: [], batches: [], authFailedStatus };
+    return {
+      totalItems: 0,
+      allScannedItemIds: [],
+      allValidItemIds: [],
+      batches: [],
+      authFailedStatus,
+    };
   }
   if (itemIds.length === 0) {
-    return { totalItems: 0, allValidItemIds: [], batches: [] };
+    return { totalItems: 0, allScannedItemIds: [], allValidItemIds: [], batches: [] };
   }
 
   const chunks: string[][] = [];
@@ -760,29 +788,85 @@ export async function discoverSellerFamilyBatches(
     chunks.push(itemIds.slice(i, i + MULTIGET_CHUNK_SIZE));
   }
 
-  const metaChunks = await runWithConcurrency(chunks, 10, async (chunk) => {
+  const metaChunks = await runWithConcurrency(chunks, 3, async (chunk) => {
+    const parsed: Array<{ id: string; familyKey: string; status: string }> = [];
+    const missingForFallback: string[] = [];
+
     const url = `${ML_API_BASE}/items?ids=${chunk.join(",")}&attributes=id,family_id,status`;
-    const res = await fetchMlWithRetry(url, accessToken);
-    if (!res.ok) {
-      return chunk.map((id) => ({ id, familyKey: `LEGACY_${id}`, status: "active" }));
-    }
-    const data = await res.json().catch(() => null);
-    if (!Array.isArray(data)) {
-      return chunk.map((id) => ({ id, familyKey: `LEGACY_${id}`, status: "active" }));
+    const res = await fetchMlWithRetry(url, accessToken, 2).catch(() => null);
+    const data = res && res.ok ? await res.json().catch(() => null) : null;
+
+    if (Array.isArray(data)) {
+      const seenInChunk = new Set<string>();
+      for (const entry of data) {
+        const b = entry?.body;
+        const code = Number(entry?.code ?? 0);
+        if (b?.id) {
+          seenInChunk.add(String(b.id).toUpperCase());
+        }
+        if (code === 404) continue;
+        if (code !== 200 || !b?.id) continue;
+
+        const st = String(b.status || "active").toLowerCase();
+        if (st === "closed") continue;
+        const fam =
+          b.family_id !== null &&
+          b.family_id !== undefined &&
+          String(b.family_id).trim() !== ""
+            ? String(b.family_id).trim()
+            : `LEGACY_${b.id}`;
+        parsed.push({ id: String(b.id).toUpperCase(), familyKey: fam, status: st });
+      }
+
+      for (const rawId of chunk) {
+        const normId = rawId.toUpperCase();
+        if (!seenInChunk.has(normId)) {
+          missingForFallback.push(normId);
+        }
+      }
+    } else {
+      missingForFallback.push(...chunk.map((c) => c.toUpperCase()));
     }
 
-    const parsed: Array<{ id: string; familyKey: string; status: string }> = [];
-    for (const entry of data) {
-      const b = entry?.body;
-      if (entry?.code !== 200 || !b?.id) continue;
-      const st = String(b.status || "active").toLowerCase();
-      if (st === "closed") continue;
-      const fam =
-        b.family_id !== null && b.family_id !== undefined && String(b.family_id).trim() !== ""
-          ? String(b.family_id).trim()
-          : `LEGACY_${b.id}`;
-      parsed.push({ id: String(b.id).toUpperCase(), familyKey: fam, status: st });
+    if (missingForFallback.length > 0) {
+      const singleResults = await runWithConcurrency(
+        missingForFallback,
+        8,
+        async (singleId) => {
+          const single = await fetchSingleItemSafe(
+            singleId,
+            accessToken,
+            "attributes=id,family_id,status"
+          );
+          if (single.kind === "closed") return null;
+          if (single.kind === "ok") {
+            const b = single.body;
+            const fam =
+              b.family_id !== null &&
+              b.family_id !== undefined &&
+              String(b.family_id).trim() !== ""
+                ? String(b.family_id).trim()
+                : `LEGACY_${b.id}`;
+            return {
+              id: String(b.id).toUpperCase(),
+              familyKey: fam,
+              status: String(b.status || "active").toLowerCase(),
+            };
+          }
+          // Se falhou transitoriamente, mantém no plano para tentar novamente na etapa do lote
+          return {
+            id: singleId,
+            familyKey: `LEGACY_${singleId}`,
+            status: "active",
+          };
+        }
+      );
+
+      for (const sr of singleResults) {
+        if (sr) parsed.push(sr);
+      }
     }
+
     return parsed;
   });
 
@@ -812,39 +896,89 @@ export async function discoverSellerFamilyBatches(
   const allValidItemIds = flatMeta.map((m) => m.id);
   return {
     totalItems: allValidItemIds.length,
+    allScannedItemIds: itemIds,
     allValidItemIds,
     batches,
   };
+}
+
+export async function fetchItemsMultigetDetailed(
+  itemIds: string[],
+  accessToken: string
+): Promise<{
+  items: MlItemRaw[];
+  closedIds: string[];
+  failedIds: string[];
+}> {
+  const chunks: string[][] = [];
+  for (let i = 0; i < itemIds.length; i += MULTIGET_CHUNK_SIZE) {
+    chunks.push(itemIds.slice(i, i + MULTIGET_CHUNK_SIZE));
+  }
+
+  const items: MlItemRaw[] = [];
+  const closedIds: string[] = [];
+  const failedIds: string[] = [];
+
+  await runWithConcurrency(chunks, 3, async (chunk) => {
+    const needSingleFallback: string[] = [];
+    const url = `${ML_API_BASE}/items?ids=${chunk.join(",")}&include_attributes=all`;
+    const res = await fetchMlWithRetry(url, accessToken, 2).catch(() => null);
+    const data = res && res.ok ? await res.json().catch(() => null) : null;
+
+    if (Array.isArray(data)) {
+      const handledInChunk = new Set<string>();
+      for (const w of data as Array<{ code?: number; body?: MlItemRaw }>) {
+        const idUpper = w?.body?.id ? String(w.body.id).toUpperCase() : "";
+        if (w?.code === 200 && w.body?.id) {
+          handledInChunk.add(idUpper);
+          if (String(w.body.status || "").toLowerCase() === "closed") {
+            closedIds.push(idUpper);
+          } else {
+            items.push(w.body);
+          }
+        } else if (w?.code === 404 && idUpper) {
+          handledInChunk.add(idUpper);
+          closedIds.push(idUpper);
+        }
+      }
+
+      for (const reqId of chunk) {
+        const norm = reqId.toUpperCase();
+        if (!handledInChunk.has(norm)) {
+          needSingleFallback.push(norm);
+        }
+      }
+    } else {
+      needSingleFallback.push(...chunk.map((c) => c.toUpperCase()));
+    }
+
+    if (needSingleFallback.length > 0) {
+      await runWithConcurrency(needSingleFallback, 8, async (singleId) => {
+        const single = await fetchSingleItemSafe(
+          singleId,
+          accessToken,
+          "include_attributes=all"
+        );
+        if (single.kind === "ok") {
+          items.push(single.body);
+        } else if (single.kind === "closed") {
+          closedIds.push(singleId);
+        } else {
+          failedIds.push(singleId);
+        }
+      });
+    }
+  });
+
+  return { items, closedIds, failedIds };
 }
 
 export async function fetchItemsMultiget(
   itemIds: string[],
   accessToken: string
 ): Promise<MlItemRaw[]> {
-  const chunks: string[][] = [];
-  for (let i = 0; i < itemIds.length; i += MULTIGET_CHUNK_SIZE) {
-    chunks.push(itemIds.slice(i, i + MULTIGET_CHUNK_SIZE));
-  }
-
-  const chunkResults = await runWithConcurrency(chunks, 8, async (chunk) => {
-    const url = `${ML_API_BASE}/items?ids=${chunk.join(",")}&include_attributes=all`;
-    const res = await fetchMlWithRetry(url, accessToken);
-    if (!res.ok) return [] as MlItemRaw[];
-
-    const data = await res.json().catch(() => null);
-    if (!Array.isArray(data)) return [] as MlItemRaw[];
-
-    return data
-      .filter(
-        (w: { code?: number; body?: MlItemRaw }) =>
-          w.code === 200 &&
-          Boolean(w.body?.id) &&
-          String(w.body?.status || "").toLowerCase() !== "closed"
-      )
-      .map((w: { body: MlItemRaw }) => w.body);
-  });
-
-  return chunkResults.flat();
+  const detailed = await fetchItemsMultigetDetailed(itemIds, accessToken);
+  return detailed.items;
 }
 
 /**
@@ -1409,26 +1543,33 @@ export async function extractCatalogBatchByItemIds(
 ): Promise<{
   enrichedItems: EnrichedMlItemData[];
   normalized: NormalizedMlCatalogBatch;
+  closedItemIds: string[];
+  failedItemIds: string[];
 }> {
   if (itemIds.length === 0) {
     return {
       enrichedItems: [],
       normalized: { families: [], variations: [], saleOptions: [] },
+      closedItemIds: [],
+      failedItemIds: [],
     };
   }
 
-  const [rawItems, visits7dMap, orderMetrics] = await Promise.all([
-    fetchItemsMultiget(itemIds, accessToken),
+  const [multigetResult, visits7dMap, orderMetrics] = await Promise.all([
+    fetchItemsMultigetDetailed(itemIds, accessToken),
     fetchVisits7dByItem(itemIds, accessToken),
     precomputedOrderMetrics
       ? Promise.resolve(precomputedOrderMetrics)
       : fetchPaidOrdersMetricsByItem(sellerId, accessToken),
   ]);
 
+  const rawItems = multigetResult.items;
   if (rawItems.length === 0) {
     return {
       enrichedItems: [],
       normalized: { families: [], variations: [], saleOptions: [] },
+      closedItemIds: multigetResult.closedIds,
+      failedItemIds: multigetResult.failedIds,
     };
   }
 
@@ -1508,6 +1649,8 @@ export async function extractCatalogBatchByItemIds(
   return {
     enrichedItems,
     normalized,
+    closedItemIds: multigetResult.closedIds,
+    failedItemIds: multigetResult.failedIds,
   };
 }
 
