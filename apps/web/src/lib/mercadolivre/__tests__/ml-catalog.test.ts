@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   detectHasWholesale,
+  fetchItemsMultigetDetailed,
   normalizeCatalogHierarchy,
   type EnrichedMlItemData,
 } from "../catalog-sync";
@@ -310,3 +311,79 @@ test("buildHierarchyFromNormalizedTables aggregates stock only from Level 2, mar
     "Adicionar preços de atacado"
   );
 });
+
+test("fetchItemsMultigetDetailed falls back to GET /items/{id} when multiget returns 403 ResourceDeprecated and separates closed vs failed IDs", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push(url);
+
+    if (url.includes("/items?ids=")) {
+      return new Response(
+        JSON.stringify({
+          error: "ResourceDeprecated",
+          message: "Resource deprecated - client no longer allowed to consume this resource",
+        }),
+        { status: 403, headers: { "content-type": "application/json" } }
+      );
+    }
+
+    if (url.includes("/items/MLB4931628445")) {
+      return new Response(
+        JSON.stringify({
+          id: "MLB4931628445",
+          title: "04 Controle Acesso Terminal Facial Hikvision",
+          status: "active",
+          price: 7500,
+          available_quantity: 5,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+
+    if (url.includes("/items/MLB9999999991")) {
+      return new Response(
+        JSON.stringify({
+          id: "MLB9999999991",
+          title: "Anúncio Encerrado",
+          status: "closed",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+
+    if (url.includes("/items/MLB9999999992")) {
+      return new Response(JSON.stringify({ message: "Not found" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
+    return new Response(JSON.stringify({ message: "Bad Gateway" }), {
+      status: 502,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const result = await fetchItemsMultigetDetailed(
+      ["MLB4931628445", "MLB9999999991", "MLB9999999992", "MLB8888888888"],
+      "test-token"
+    );
+
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0].id, "MLB4931628445");
+    assert.deepEqual(
+      result.closedIds.sort(),
+      ["MLB9999999991", "MLB9999999992"].sort()
+    );
+    assert.deepEqual(result.failedIds, ["MLB8888888888"]);
+    assert.ok(calls.some((u) => u.includes("/items?ids=")));
+    assert.ok(calls.some((u) => u.includes("/items/MLB4931628445")));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+

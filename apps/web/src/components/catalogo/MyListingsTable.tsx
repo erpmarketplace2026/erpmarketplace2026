@@ -538,18 +538,32 @@ export function MyListingsTable({
 
       if (nextVariations.length === 0) continue;
 
-      if (priceFilter !== "all") {
-        if (priceFilter === "0-50" && family.minPrice > 50) continue;
-        if (priceFilter === "50-100" && (family.maxPrice < 50 || family.minPrice > 100))
-          continue;
-        if (priceFilter === "100-200" && (family.maxPrice < 100 || family.minPrice > 200))
-          continue;
-        if (priceFilter === "200+" && family.maxPrice < 200) continue;
-      }
-
       const activeFilteredOpts = nextVariations.flatMap((v) => v.sellingOptions);
       const hasClassic = activeFilteredOpts.some((o) => o.channelType === "classic");
       const hasPremium = activeFilteredOpts.some((o) => o.channelType === "premium");
+
+      const tabTotalVisits = activeFilteredOpts.reduce((acc, o) => acc + o.visits, 0);
+      const tabTotalSales7d = activeFilteredOpts.reduce((acc, o) => acc + o.sales7d, 0);
+      const tabTotalUnits7d = activeFilteredOpts.reduce(
+        (acc, o) => acc + (o.units7d ?? o.sales7d),
+        0
+      );
+      const tabConversionRate =
+        tabTotalVisits > 0 ? Number(((tabTotalSales7d / tabTotalVisits) * 100).toFixed(1)) : 0;
+      const tabPrices = activeFilteredOpts.map((o) => o.price).filter((p) => p > 0);
+      const tabBasePrices = activeFilteredOpts.map((o) => o.basePrice).filter((p) => p > 0);
+      const tabNets = activeFilteredOpts.map((o) => o.netAmount);
+      const tabMinPrice = tabPrices.length > 0 ? Math.min(...tabPrices) : family.minPrice;
+      const tabMaxPrice = tabPrices.length > 0 ? Math.max(...tabPrices) : family.maxPrice;
+
+      if (priceFilter !== "all") {
+        if (priceFilter === "0-50" && tabMinPrice > 50) continue;
+        if (priceFilter === "50-100" && (tabMaxPrice < 50 || tabMinPrice > 100))
+          continue;
+        if (priceFilter === "100-200" && (tabMaxPrice < 100 || tabMinPrice > 200))
+          continue;
+        if (priceFilter === "200+" && tabMaxPrice < 200) continue;
+      }
 
       if (channelFilter !== "all") {
         if (channelFilter === "both" && !(hasClassic && hasPremium)) continue;
@@ -558,7 +572,7 @@ export function MyListingsTable({
       }
 
       if (visitsFilter !== "all") {
-        const v = family.totalVisits;
+        const v = tabTotalVisits;
         if (visitsFilter === "500+" && v < 500) continue;
         if (visitsFilter === "100+" && v < 100) continue;
         if (visitsFilter === "10+" && v < 10) continue;
@@ -566,30 +580,47 @@ export function MyListingsTable({
       }
 
       if (salesFilter !== "all") {
-        if (salesFilter === "with-sales" && family.totalSold === 0 && family.totalSales7d === 0)
+        if (salesFilter === "with-sales" && family.totalSold === 0 && tabTotalSales7d === 0)
           continue;
-        if (salesFilter === "no-sales" && (family.totalSold > 0 || family.totalSales7d > 0))
+        if (salesFilter === "no-sales" && (family.totalSold > 0 || tabTotalSales7d > 0))
           continue;
-        if (salesFilter === "sales-7d" && family.totalSales7d === 0) continue;
+        if (salesFilter === "sales-7d" && tabTotalSales7d === 0) continue;
       }
 
       if (conversionFilter !== "all") {
-        const c = family.conversionRate;
+        const c = tabConversionRate;
         if (conversionFilter === "high" && c < 5.0) continue;
         if (conversionFilter === "medium" && (c < 1.5 || c >= 5.0)) continue;
         if (conversionFilter === "low" && (c <= 0 || c >= 1.5)) continue;
       }
 
       if (shippingFilter !== "all") {
-        if (shippingFilter === "free" && !family.hasFreeShipping) continue;
-        if (shippingFilter === "buyer" && !family.hasBuyerShipping) continue;
-        if (shippingFilter === "ml_full" && family.shippingType !== "ml_full") continue;
+        if (shippingFilter === "free" && !activeFilteredOpts.some((o) => o.freeShipping))
+          continue;
+        if (shippingFilter === "buyer" && !activeFilteredOpts.some((o) => !o.freeShipping))
+          continue;
+        if (shippingFilter === "ml_full" && !activeFilteredOpts.some((o) => o.shippingType === "ml_full"))
+          continue;
       }
 
       mapped.push({
         ...family,
         isSingleVariation: nextVariations.length === 1,
         variations: nextVariations,
+        totalStock: nextVariations.reduce((acc, v) => acc + v.stock, 0),
+        totalVisits: tabTotalVisits,
+        totalSales7d: tabTotalSales7d,
+        totalUnits7d: tabTotalUnits7d,
+        conversionRate: tabConversionRate,
+        minPrice: tabMinPrice,
+        maxPrice: tabMaxPrice,
+        minBasePrice: tabBasePrices.length > 0 ? Math.min(...tabBasePrices) : family.minBasePrice,
+        maxBasePrice: tabBasePrices.length > 0 ? Math.max(...tabBasePrices) : family.maxBasePrice,
+        minNetAmount: tabNets.length > 0 ? Math.min(...tabNets) : family.minNetAmount,
+        maxNetAmount: tabNets.length > 0 ? Math.max(...tabNets) : family.maxNetAmount,
+        hasClassic,
+        hasPremium,
+        hasBothChannels: hasClassic && hasPremium,
       });
     }
 
