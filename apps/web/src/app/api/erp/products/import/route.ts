@@ -376,21 +376,36 @@ export async function POST(request: NextRequest) {
 
         await admin
           .from("pricing_code_links")
-          .upsert(
-            {
-              organization_id: ctx.organizationId,
-              internal_product_id: targetProductId,
-              external_system: "protheus",
-              seller_id: "",
-              external_code: item.protheusCode,
-              link_status: "confirmed",
-              match_reason: "importacao_planilha_produtos",
-              confirmed_by: ctx.userId,
-              confirmed_at: nowIso,
-              updated_at: nowIso,
-            },
-            { onConflict: "organization_id,external_system,seller_id,external_code" }
-          )
+          .delete()
+          .eq("organization_id", ctx.organizationId)
+          .eq("internal_product_id", targetProductId)
+          .eq("external_system", "protheus")
+          .then(() => undefined, () => undefined);
+
+        await admin
+          .from("pricing_code_links")
+          .delete()
+          .eq("organization_id", ctx.organizationId)
+          .eq("external_system", "protheus")
+          .eq("seller_id", "")
+          .ilike("external_code", item.protheusCode)
+          .then(() => undefined, () => undefined);
+
+        await admin
+          .from("pricing_code_links")
+          .insert({
+            organization_id: ctx.organizationId,
+            internal_product_id: targetProductId,
+            external_system: "protheus",
+            seller_id: "",
+            external_code: item.protheusCode,
+            link_status: "confirmed",
+            match_reason: "spreadsheet_import",
+            confidence_score: 100,
+            confirmed_by: ctx.userId,
+            confirmed_at: nowIso,
+            updated_at: nowIso,
+          })
           .then(() => undefined, () => undefined);
 
         committedCount += 1;

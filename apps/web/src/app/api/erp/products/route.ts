@@ -295,41 +295,39 @@ export async function POST(request: NextRequest) {
 
       if (d.protheus_code !== undefined) {
         const cleanProtheus = d.protheus_code ? d.protheus_code.trim().toUpperCase() : "";
+        await admin
+          .from("pricing_code_links")
+          .delete()
+          .eq("organization_id", ctx.organizationId)
+          .eq("internal_product_id", savedProduct.id)
+          .eq("external_system", "protheus")
+          .then(() => undefined, () => undefined);
+
         if (cleanProtheus) {
           await admin
             .from("pricing_code_links")
             .delete()
             .eq("organization_id", ctx.organizationId)
-            .eq("internal_product_id", savedProduct.id)
             .eq("external_system", "protheus")
-            .neq("external_code", cleanProtheus)
+            .eq("seller_id", "")
+            .ilike("external_code", cleanProtheus)
             .then(() => undefined, () => undefined);
 
           await admin
             .from("pricing_code_links")
-            .upsert(
-              {
-                organization_id: ctx.organizationId,
-                internal_product_id: savedProduct.id,
-                external_system: "protheus",
-                seller_id: "",
-                external_code: cleanProtheus,
-                link_status: "confirmed",
-                match_reason: "cadastro_produto",
-                confirmed_by: ctx.userId,
-                confirmed_at: nowIso,
-                updated_at: nowIso,
-              },
-              { onConflict: "organization_id,external_system,seller_id,external_code" }
-            )
-            .then(() => undefined, () => undefined);
-        } else {
-          await admin
-            .from("pricing_code_links")
-            .delete()
-            .eq("organization_id", ctx.organizationId)
-            .eq("internal_product_id", savedProduct.id)
-            .eq("external_system", "protheus")
+            .insert({
+              organization_id: ctx.organizationId,
+              internal_product_id: savedProduct.id,
+              external_system: "protheus",
+              seller_id: "",
+              external_code: cleanProtheus,
+              link_status: "confirmed",
+              match_reason: "manual",
+              confidence_score: 100,
+              confirmed_by: ctx.userId,
+              confirmed_at: nowIso,
+              updated_at: nowIso,
+            })
             .then(() => undefined, () => undefined);
         }
       }
