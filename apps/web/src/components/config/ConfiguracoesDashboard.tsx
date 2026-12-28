@@ -3,7 +3,9 @@
 import React, { useState, useEffect } from "react";
 import { EXTENSION_VERSION, EXTENSION_UPDATED_AT } from "@/lib/extension/version";
 import { ShopeeImportModal } from "@/components/shopee/ShopeeImportModal";
+import { PricingFeatureFlagPanel } from "@/components/precificacao/PricingFeatureFlagPanel";
 import {
+  Calculator,
   Key,
   Globe,
   Copy,
@@ -70,9 +72,9 @@ const OAUTH_ERRORS: Record<string, string> = {
 };
 
 export function ConfiguracoesDashboard() {
-  const [activeTab, setActiveTab] = useState<"api" | "marketplaces" | "reprice" | "database">(
-    "marketplaces"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "api" | "marketplaces" | "reprice" | "database" | "precificacao"
+  >("marketplaces");
 
   // Estados de API & Extensão
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -172,6 +174,16 @@ export function ConfiguracoesDashboard() {
 
     if (typeof window !== "undefined") {
       const sp = new URLSearchParams(window.location.search);
+      const requestedTab = sp.get("tab");
+      if (
+        requestedTab === "api" ||
+        requestedTab === "marketplaces" ||
+        requestedTab === "reprice" ||
+        requestedTab === "database" ||
+        requestedTab === "precificacao"
+      ) {
+        setActiveTab(requestedTab);
+      }
       if (sp.get("success") === "ml_connected") {
         alert("✅ Conta do Mercado Livre conectada com sucesso via OAuth!");
         window.history.replaceState({}, document.title, window.location.pathname + "?tab=marketplaces");
@@ -520,6 +532,18 @@ export function ConfiguracoesDashboard() {
         >
           <Database className="w-3.5 h-3.5" />
           <span>Supabase & Webhooks</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab("precificacao")}
+          className={`px-4 py-2 text-xs font-semibold border-b-2 flex items-center space-x-2 transition-colors ${
+            activeTab === "precificacao"
+              ? "border-sky-600 text-sky-700 bg-white"
+              : "border-transparent text-slate-500 hover:text-slate-900 hover:border-slate-300"
+          }`}
+        >
+          <Calculator className="w-3.5 h-3.5" />
+          <span>Módulo de Precificação</span>
         </button>
       </div>
 
@@ -1612,6 +1636,8 @@ export function ConfiguracoesDashboard() {
           </div>
         </div>
       )}
+
+      {activeTab === "precificacao" && <PricingFeatureFlagPanel />}
 
       <ShopeeImportModal
         open={Boolean(importModalSellerId)}
