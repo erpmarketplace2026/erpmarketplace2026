@@ -45,6 +45,7 @@ export interface MlItemRaw {
   available_quantity?: number;
   sold_quantity?: number;
   listing_type_id?: string;
+  condition?: string;
   status?: string;
   sub_status?: string[];
   tags?: string[];
@@ -1226,19 +1227,38 @@ async function fetchListingFeeExact(
 }
 
 /**
- * Consulta custo real de envio pago pelo vendedor via `/users/{USER_ID}/shipping_options/free?item_id={ITEM_ID}`.
+ * Consulta custo real de envio/operação pago pelo vendedor via
+ * `/users/{USER_ID}/shipping_options/free?item_id={ITEM_ID}&item_price={ACTIVE_PRICE}`.
+ *
+ * No Mercado Livre Brasil (tabela vigente por faixa de preço e peso), anúncios Mercado Envios (`me2`)
+ * novos possuem encargo de envio/custo operacional por unidade mesmo abaixo de R$ 79 (`free_shipping = false`,
+ * `free_shipping_by_meli = true`, ex.: R$ 5,65 / R$ 6,85 / R$ 8,15), enquanto anúncios fora do ME2
+ * (`mode = "not_specified"` / `"custom"`) só têm frete vendedor quando `free_shipping = true`.
  */
 async function fetchShippingCostExact(
   sellerId: string | number,
   item: MlItemRaw,
+  activePrice: number,
   accessToken: string
 ): Promise<{ shippingCostAmount: number; freeShipping: boolean; shippingModeLabel: string }> {
   const freeShipping = Boolean(item.shipping?.free_shipping);
+  const shippingMode = String(item.shipping?.mode || "").toLowerCase();
+  const isMe2 = shippingMode === "me2";
+  const isUsed = String(item.condition || "new").toLowerCase() === "used";
+  const effectivePrice = activePrice > 0 ? activePrice : Number(item.price || 0);
   const shippingModeLabel = freeShipping
     ? "Você oferece frete grátis"
     : "Envio por conta do comprador";
 
-  if (!freeShipping && Number(item.price || 0) >= 79) {
+  if (!freeShipping && !isMe2) {
+    return {
+      shippingCostAmount: 0,
+      freeShipping: false,
+      shippingModeLabel,
+    };
+  }
+
+  if (!freeShipping && isMe2 && isUsed && effectivePrice >= 79) {
     return {
       shippingCostAmount: 0,
       freeShipping: false,
@@ -1247,23 +1267,33 @@ async function fetchShippingCostExact(
   }
 
   try {
+    const query = new URLSearchParams({
+      item_id: item.id,
+    });
+    if (effectivePrice > 0) {
+      query.set("item_price", effectivePrice.toFixed(2));
+    }
     const url = `${ML_API_BASE}/users/${encodeURIComponent(
       String(sellerId)
-    )}/shipping_options/free?item_id=${encodeURIComponent(item.id)}`;
+    )}/shipping_options/free?${query.toString()}`;
     const res = await fetchMlWithRetry(url, accessToken, 2);
 
     if (res.ok) {
       const data = await res.json().catch(() => null);
+      const allCountry = data?.coverage?.all_country;
       const listCost = Number(
-        data?.coverage?.all_country?.list_cost ??
-          data?.coverage?.all_country?.cost ??
+        allCountry?.list_cost ??
+          allCountry?.cost ??
           data?.list_cost ??
           0
       );
+      const freeByMeli = Boolean(allCountry?.free_shipping_by_meli);
+      const sellerPaysMlShipping =
+        freeShipping || (isMe2 && !isUsed) || freeByMeli || (isMe2 && effectivePrice < 79);
 
       if (Number.isFinite(listCost) && listCost >= 0) {
         return {
-          shippingCostAmount: freeShipping ? round2(listCost) : 0,
+          shippingCostAmount: sellerPaysMlShipping ? round2(listCost) : 0,
           freeShipping,
           shippingModeLabel,
         };
@@ -1582,18 +1612,23 @@ export async function extractCatalogBatchByItemIds(
     async (item) => {
       const listingTypeId = item.listing_type_id || "gold_special";
 
-      const [priceInfo, shippingInfo] = await Promise.all([
-        fetchSalePriceExact(item, accessToken),
-        fetchShippingCostExact(sellerId, item, accessToken),
-      ]);
+      const priceInfo = await fetchSalePriceExact(item, accessToken);
 
-      const feeInfo = await fetchListingFeeExact(
-        priceInfo.activePrice,
-        listingTypeId,
-        item.category_id,
-        accessToken,
-        feeCache
-      );
+      const [feeInfo, shippingInfo] = await Promise.all([
+        fetchListingFeeExact(
+          priceInfo.activePrice,
+          listingTypeId,
+          item.category_id,
+          accessToken,
+          feeCache
+        ),
+        fetchShippingCostExact(
+          sellerId,
+          item,
+          priceInfo.activePrice,
+          accessToken
+        ),
+      ]);
 
       const netReceiveAmount = round2(
         Math.max(

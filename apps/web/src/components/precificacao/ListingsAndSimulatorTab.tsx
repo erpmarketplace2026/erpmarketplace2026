@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type { PricingListingRowDto, SemaphoreColor } from "@/lib/pricing/pricing-repository";
 import {
+  computeCommissionAmountFromPct,
   formatCurrencyPtBr,
   formatDateTimePtBr,
   formatOriginLabelPtBr,
@@ -256,10 +257,21 @@ export function ListingsAndSimulatorTab({
           )}
         </td>
 
-        {/* Taxas & Frete Vendedor */}
+        {/* Taxas (% e R$) & Frete Vendedor */}
         <td className="px-3 py-2.5 align-top whitespace-nowrap text-right">
           <div className="text-[11px] font-mono text-slate-800">
-            {formatPctPtBr(String(row.marketplaceInputs.commissionPctPoints))}
+            {formatPctPtBr(String(row.marketplaceInputs.commissionPctPoints))}{" "}
+            <span className="text-slate-600">
+              (
+              {formatCurrencyPtBr(
+                row.marketplaceInputs.commissionAmountRs ??
+                  computeCommissionAmountFromPct(
+                    row.selectedPriceRs,
+                    String(row.marketplaceInputs.commissionPctPoints)
+                  )
+              )}
+              )
+            </span>
             {Number(row.marketplaceInputs.fixedFeeRs || 0) > 0
               ? ` + ${formatCurrencyPtBr(String(row.marketplaceInputs.fixedFeeRs))}`
               : ""}
@@ -268,7 +280,11 @@ export function ListingsAndSimulatorTab({
             Frete: {formatCurrencyPtBr(String(row.marketplaceInputs.sellerShippingRs || "0"))}
           </div>
           <div className="text-[9px] text-slate-400">
-            {formatOriginLabelPtBr(row.marketplaceInputs.fixedFeeOrigin || row.marketplaceInputs.commissionOrigin)}
+            {formatOriginLabelPtBr(
+              row.marketplaceInputs.shippingOrigin === "ml_live_quote_readonly"
+                ? "ml_live_quote_readonly"
+                : row.marketplaceInputs.commissionOrigin
+            )}
           </div>
         </td>
 

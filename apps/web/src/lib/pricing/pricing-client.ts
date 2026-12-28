@@ -1,4 +1,4 @@
-import type { PsychologicalRoundingMode } from "./decimal";
+import { Decimal, type PsychologicalRoundingMode } from "./decimal";
 import type { PricingOrgSettings } from "./feature-flag";
 import type { MlReadOnlyQuoteResult } from "./ml-readonly-quote";
 import type {
@@ -245,6 +245,47 @@ export function pctInputToRatioString(pctStr: string): string {
 export function formatOriginLabelPtBr(origin: ValueOrigin | string | null | undefined): string {
   if (!origin) return "Não informado";
   return ORIGIN_LABELS_PT_BR[origin] ?? origin;
+}
+
+/**
+ * Calcula o valor da comissão em R$ (`Preço × Comissão% / 100`) em ponto fixo exato (`Decimal`),
+ * sem qualquer float IEEE-754.
+ */
+export function computeCommissionAmountFromPct(
+  priceStr: string | null | undefined,
+  pctStr: string | null | undefined
+): string {
+  try {
+    const cleanP = String(priceStr ?? "").trim().replace(",", ".");
+    const cleanPct = String(pctStr ?? "").trim().replace(",", ".");
+    if (!cleanP || !cleanPct) return "0.00";
+    const price = Decimal.from(cleanP);
+    const pct = Decimal.from(cleanPct);
+    if (price.lte(Decimal.ZERO) || pct.lte(Decimal.ZERO)) return "0.00";
+    return price.mul(Decimal.fromPctPoints(pct)).round(2).toFixed(2);
+  } catch {
+    return "0.00";
+  }
+}
+
+/**
+ * Calcula a alíquota de comissão em pontos percentuais (`Comissão R$ / Preço × 100`) em ponto fixo exato (`Decimal`).
+ */
+export function computeCommissionPctFromAmount(
+  priceStr: string | null | undefined,
+  amountStr: string | null | undefined
+): string {
+  try {
+    const cleanP = String(priceStr ?? "").trim().replace(",", ".");
+    const cleanAmt = String(amountStr ?? "").trim().replace(",", ".");
+    if (!cleanP || !cleanAmt) return "0.00";
+    const price = Decimal.from(cleanP);
+    const amt = Decimal.from(cleanAmt);
+    if (price.lte(Decimal.ZERO) || amt.lte(Decimal.ZERO)) return "0.00";
+    return amt.div(price).toPctPoints().round(2).toFixed(2);
+  } catch {
+    return "0.00";
+  }
 }
 
 export function formatDateTimePtBr(iso: string | null | undefined): string {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -29,6 +29,8 @@ import {
   apiGetSavedSimulations,
   apiRunPricingSimulation,
   apiSaveSkuCost,
+  computeCommissionAmountFromPct,
+  computeCommissionPctFromAmount,
   formatCurrencyPtBr,
   formatDateTimePtBr,
   formatOriginLabelPtBr,
@@ -74,13 +76,14 @@ export function ListingSimulationDrawer({
   const [ipiInput, setIpiInput] = useState<string>("0");
   const [ipiOrigin, setIpiOrigin] = useState<ValueOrigin>("manual");
 
-  const [commissionPctInput, setCommissionPctInput] = useState<string>("11.5");
+  const [commissionPctInput, setCommissionPctInput] = useState<string>("11.50");
+  const [commissionRsInput, setCommissionRsInput] = useState<string>("0.00");
   const [commissionOrigin, setCommissionOrigin] = useState<ValueOrigin>("api_ml");
-  const [fixedFeeInput, setFixedFeeInput] = useState<string>("0");
+  const [fixedFeeInput, setFixedFeeInput] = useState<string>("0.00");
   const [fixedFeeOrigin, setFixedFeeOrigin] = useState<ValueOrigin>("api_ml");
-  const [shippingInput, setShippingInput] = useState<string>("0");
+  const [shippingInput, setShippingInput] = useState<string>("0.00");
   const [shippingOrigin, setShippingOrigin] = useState<ValueOrigin>("api_ml");
-  const [rebateInput, setRebateInput] = useState<string>("0");
+  const [rebateInput, setRebateInput] = useState<string>("0.00");
 
   const [notesInput, setNotesInput] = useState<string>("");
   const [persistProfileOnSave, setPersistProfileOnSave] = useState<boolean>(true);
@@ -100,6 +103,34 @@ export function ListingSimulationDrawer({
   const [savedHistory, setSavedHistory] = useState<Array<Record<string, any>>>([]);
   const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
 
+  const lastInitializedKeyRef = useRef<string | null>(null);
+  const quoteSeqRef = useRef<number>(0);
+  const lastQuotedPriceKeyRef = useRef<string>("");
+  const latestFormRef = useRef({
+    mode,
+    selectedProfileId,
+    priceInput,
+    targetMarginInput,
+    roundingMode,
+    costInput,
+    costOrigin,
+    ipiInput,
+    ipiOrigin,
+    rebateInput,
+  });
+  latestFormRef.current = {
+    mode,
+    selectedProfileId,
+    priceInput,
+    targetMarginInput,
+    roundingMode,
+    costInput,
+    costOrigin,
+    ipiInput,
+    ipiOrigin,
+    rebateInput,
+  };
+
   const loadHistory = useCallback(async (canonicalKey: string) => {
     setLoadingHistory(true);
     try {
@@ -112,8 +143,133 @@ export function ListingSimulationDrawer({
     }
   }, []);
 
+  const fetchAndApplyMlLiveQuote = useCallback(
+    async (
+      targetListing: PricingListingRowDto,
+      rawPriceToQuote: string,
+      options?: { silentError?: boolean; autoRecalculate?: boolean }
+    ) => {
+      if (targetListing.platform !== "mercadolivre") return null;
+      const numericPrice = Number(String(rawPriceToQuote || "").trim().replace(",", "."));
+      if (!Number.isFinite(numericPrice) || numericPrice <= 0) return null;
+
+      const normalizedPrice = numericPrice.toFixed(2);
+      const listingType =
+        targetListing.marketplaceInputs.listingType === "premium" ? "premium" : "classic";
+      const quoteKey = `${targetListing.canonicalListingKey}|${normalizedPrice}|${listingType}`;
+      lastQuotedPriceKeyRef.current = quoteKey;
+
+      const reqSeq = ++quoteSeqRef.current;
+      setQuotingMl(true);
+      if (!options?.silentError) {
+        setSimError(null);
+      }
+
+      try {
+        const { quote } = await apiGetMlReadOnlyQuote({
+          canonicalListingKey: targetListing.canonicalListingKey,
+          sellerId: targetListing.sellerId,
+          externalItemId: targetListing.externalItemId,
+          simulatedPriceRs: normalizedPrice,
+          listingType,
+          freeShipping: Boolean(targetListing.marketplaceInputs.freeShipping),
+        });
+
+        if (reqSeq !== quoteSeqRef.current) return null;
+
+        setCommissionPctInput(quote.commissionPctPoints);
+        setCommissionRsInput(
+          quote.commissionAmountRs ??
+            computeCommissionAmountFromPct(quote.simulatedPriceRs, quote.commissionPctPoints)
+        );
+        setCommissionOrigin(quote.origin);
+        setFixedFeeInput(quote.fixedFeeRs);
+        setFixedFeeOrigin(quote.origin);
+        setShippingInput(quote.sellerShippingRs);
+        setShippingOrigin(quote.origin);
+
+        setMlQuoteBanner(
+          `${quote.message} — Comissão: ${formatPctPtBr(quote.commissionPctPoints)} (${formatCurrencyPtBr(
+            quote.commissionAmountRs ?? quote.saleFeeAmountRs
+          )}) • Frete Vendedor: ${formatCurrencyPtBr(quote.sellerShippingRs)} (${formatDateTimePtBr(
+            quote.quotedAt
+          )}${quote.fromCache ? " • Cache 30 min" : ""})`
+        );
+
+        // Se o usuário já preencheu custo > 0, recalcula automaticamente a margem com os dados reais da API
+        const live = latestFormRef.current;
+        const parsedCost = Number(String(live.costInput || "").trim().replace(",", "."));
+        if (options?.autoRecalculate && Number.isFinite(parsedCost) && parsedCost > 0) {
+          const simRes = await apiRunPricingSimulation({
+            canonicalListingKey: targetListing.canonicalListingKey,
+            platform: targetListing.platform,
+            sellerId: targetListing.sellerId,
+            externalItemId: targetListing.externalItemId,
+            externalVariationId: targetListing.externalVariationId,
+            internalProductId: targetListing.internalProductId,
+            profileId: live.selectedProfileId,
+            mode: live.mode,
+            priceRs: live.mode === "price_to_margin" ? normalizedPrice : undefined,
+            targetMarginPctPoints:
+              live.mode === "margin_to_price" ? live.targetMarginInput : undefined,
+            psychologicalRounding: live.roundingMode,
+            currentListingPriceRs: targetListing.selectedPriceRs,
+            costRs: live.costInput,
+            costOrigin: live.costOrigin,
+            ipiPctPoints: live.ipiInput === "" ? "0" : live.ipiInput,
+            ipiOrigin: live.ipiOrigin,
+            marketplace: {
+              commissionPctPoints: quote.commissionPctPoints,
+              commissionOrigin: quote.origin,
+              fixedFeeRs: quote.fixedFeeRs,
+              fixedFeeOrigin: quote.origin,
+              sellerShippingRs: quote.sellerShippingRs,
+              shippingOrigin: quote.origin,
+              marketplaceRebateRs: live.rebateInput || "0",
+              rebateOrigin: "manual",
+              listingType,
+              freeShipping: targetListing.marketplaceInputs.freeShipping ?? false,
+              lastSyncedAt: targetListing.lastSyncedAt,
+            },
+            saveSnapshot: false,
+            persistSelectedProfileOnListing: false,
+          }).catch(() => null);
+
+          if (simRes && reqSeq === quoteSeqRef.current) {
+            setSimOutput({ mode: simRes.mode, result: simRes.result });
+          }
+        }
+
+        return quote;
+      } catch (err) {
+        if (!options?.silentError && reqSeq === quoteSeqRef.current) {
+          setSimError(
+            err instanceof Error
+              ? err.message
+              : "Não foi possível cotar tarifa e frete na API do Mercado Livre."
+          );
+        }
+        return null;
+      } finally {
+        if (reqSeq === quoteSeqRef.current) {
+          setQuotingMl(false);
+        }
+      }
+    },
+    []
+  );
+
   useEffect(() => {
-    if (!listing) return;
+    if (!listing) {
+      lastInitializedKeyRef.current = null;
+      lastQuotedPriceKeyRef.current = "";
+      return;
+    }
+    if (lastInitializedKeyRef.current === listing.canonicalListingKey) {
+      return;
+    }
+    lastInitializedKeyRef.current = listing.canonicalListingKey;
+
     const fallbackProfileId =
       listing.selectedProfileId ||
       profiles.find((p) => p.isActive)?.id ||
@@ -137,13 +293,19 @@ export function ListingSimulationDrawer({
     setIpiInput(listing.ipiPctPoints ?? "0");
     setIpiOrigin((listing.ipiOrigin as ValueOrigin) || "manual");
 
-    setCommissionPctInput(String(listing.marketplaceInputs.commissionPctPoints ?? "11.5"));
+    const initPct = String(listing.marketplaceInputs.commissionPctPoints ?? "11.50");
+    const initCommRs =
+      listing.marketplaceInputs.commissionAmountRs ??
+      computeCommissionAmountFromPct(listing.selectedPriceRs, initPct);
+
+    setCommissionPctInput(initPct);
+    setCommissionRsInput(initCommRs);
     setCommissionOrigin(listing.marketplaceInputs.commissionOrigin ?? "api_ml");
-    setFixedFeeInput(String(listing.marketplaceInputs.fixedFeeRs ?? "0"));
+    setFixedFeeInput(String(listing.marketplaceInputs.fixedFeeRs ?? "0.00"));
     setFixedFeeOrigin(listing.marketplaceInputs.fixedFeeOrigin ?? "api_ml");
-    setShippingInput(String(listing.marketplaceInputs.sellerShippingRs ?? "0"));
+    setShippingInput(String(listing.marketplaceInputs.sellerShippingRs ?? "0.00"));
     setShippingOrigin(listing.marketplaceInputs.shippingOrigin ?? "api_ml");
-    setRebateInput(String(listing.marketplaceInputs.marketplaceRebateRs ?? "0"));
+    setRebateInput(String(listing.marketplaceInputs.marketplaceRebateRs ?? "0.00"));
 
     setNotesInput("");
     setMlQuoteBanner(null);
@@ -155,7 +317,38 @@ export function ListingSimulationDrawer({
     });
 
     loadHistory(listing.canonicalListingKey);
-  }, [listing, profiles, defaultRoundingMode, loadHistory]);
+
+    // Cotação automática na API oficial do Mercado Livre ao abrir o anúncio (comissão % + R$ e frete vendedor real)
+    if (listing.platform === "mercadolivre") {
+      void fetchAndApplyMlLiveQuote(listing, listing.selectedPriceRs, {
+        silentError: true,
+        autoRecalculate: true,
+      });
+    }
+  }, [listing, profiles, defaultRoundingMode, loadHistory, fetchAndApplyMlLiveQuote]);
+
+  // Ao digitar novo Preço de Venda Simulado no modo Preço -> Margem em anúncio ML, atualiza tarifas e frete automaticamente via API
+  useEffect(() => {
+    if (!listing || listing.platform !== "mercadolivre" || mode !== "price_to_margin") {
+      return;
+    }
+    const parsed = Number(String(priceInput || "").trim().replace(",", "."));
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+
+    const listingType =
+      listing.marketplaceInputs.listingType === "premium" ? "premium" : "classic";
+    const candidateKey = `${listing.canonicalListingKey}|${parsed.toFixed(2)}|${listingType}`;
+    if (candidateKey === lastQuotedPriceKeyRef.current) return;
+
+    const timer = setTimeout(() => {
+      void fetchAndApplyMlLiveQuote(listing, parsed.toFixed(2), {
+        silentError: true,
+        autoRecalculate: true,
+      });
+    }, 550);
+
+    return () => clearTimeout(timer);
+  }, [listing, mode, priceInput, fetchAndApplyMlLiveQuote]);
 
   const siblingListings = useMemo(() => {
     if (!listing) return [];
@@ -180,6 +373,14 @@ export function ListingSimulationDrawer({
 
   if (!listing) return null;
 
+  const activeReferencePriceForCommission =
+    mode === "margin_to_price" &&
+    simOutput?.mode === "margin_to_price" &&
+    simOutput.result.status === "ok" &&
+    "suggestedPriceRs" in simOutput.result
+      ? simOutput.result.suggestedPriceRs
+      : priceInput || listing.selectedPriceRs;
+
   const handleSwitchPromoOrBase = (nextMode: "active_promo" | "base_full") => {
     setPriceMode(nextMode);
     const nextPrice =
@@ -187,6 +388,13 @@ export function ListingSimulationDrawer({
         ? listing.promoPriceRs
         : listing.baseFullPriceRs;
     setPriceInput(nextPrice);
+    setCommissionRsInput(computeCommissionAmountFromPct(nextPrice, commissionPctInput));
+    if (listing.platform === "mercadolivre") {
+      void fetchAndApplyMlLiveQuote(listing, nextPrice, {
+        silentError: true,
+        autoRecalculate: true,
+      });
+    }
   };
 
   const executeSimulation = async (saveSnapshot: boolean) => {
@@ -202,7 +410,14 @@ export function ListingSimulationDrawer({
 
     setSimulating(true);
     try {
-      const res = await apiRunPricingSimulation({
+      let currentCommPct = commissionPctInput;
+      let currentCommOrigin = commissionOrigin;
+      let currentFixedFee = fixedFeeInput || "0";
+      let currentFixedOrigin = fixedFeeOrigin;
+      let currentShipping = shippingInput || "0";
+      let currentShipOrigin = shippingOrigin;
+
+      let res = await apiRunPricingSimulation({
         canonicalListingKey: listing.canonicalListingKey,
         platform: listing.platform,
         sellerId: listing.sellerId,
@@ -221,22 +436,131 @@ export function ListingSimulationDrawer({
         ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
         ipiOrigin,
         marketplace: {
-          commissionPctPoints: commissionPctInput,
-          commissionOrigin,
-          fixedFeeRs: fixedFeeInput || "0",
-          fixedFeeOrigin,
-          sellerShippingRs: shippingInput || "0",
-          shippingOrigin,
+          commissionPctPoints: currentCommPct,
+          commissionOrigin: currentCommOrigin,
+          fixedFeeRs: currentFixedFee,
+          fixedFeeOrigin: currentFixedOrigin,
+          sellerShippingRs: currentShipping,
+          shippingOrigin: currentShipOrigin,
           marketplaceRebateRs: rebateInput || "0",
           rebateOrigin: "manual",
           listingType: listing.marketplaceInputs.listingType ?? "any",
           freeShipping: listing.marketplaceInputs.freeShipping ?? false,
           lastSyncedAt: listing.lastSyncedAt,
         },
-        saveSnapshot,
-        persistSelectedProfileOnListing: saveSnapshot && persistProfileOnSave,
+        saveSnapshot: false,
+        persistSelectedProfileOnListing: false,
         notes: notesInput.trim() || null,
       });
+
+      // No sentido Margem -> Preço em anúncio ML, valida automaticamente na API oficial o frete e a comissão na faixa do preço sugerido!
+      if (
+        listing.platform === "mercadolivre" &&
+        res.mode === "margin_to_price" &&
+        res.result.status === "ok" &&
+        "suggestedPriceRs" in res.result
+      ) {
+        const suggestedPrice = res.result.suggestedPriceRs;
+        const quoteAtSuggested = await fetchAndApplyMlLiveQuote(
+          listing,
+          suggestedPrice,
+          { silentError: true, autoRecalculate: false }
+        );
+
+        if (quoteAtSuggested) {
+          const feeOrShipChanged =
+            quoteAtSuggested.sellerShippingRs !== Number(currentShipping.replace(",", ".")).toFixed(2) ||
+            quoteAtSuggested.commissionPctPoints !== Number(currentCommPct.replace(",", ".")).toFixed(2) ||
+            quoteAtSuggested.fixedFeeRs !== Number(currentFixedFee.replace(",", ".")).toFixed(2);
+
+          currentCommPct = quoteAtSuggested.commissionPctPoints;
+          currentCommOrigin = quoteAtSuggested.origin;
+          currentFixedFee = quoteAtSuggested.fixedFeeRs;
+          currentFixedOrigin = quoteAtSuggested.origin;
+          currentShipping = quoteAtSuggested.sellerShippingRs;
+          currentShipOrigin = quoteAtSuggested.origin;
+
+          if (feeOrShipChanged) {
+            res = await apiRunPricingSimulation({
+              canonicalListingKey: listing.canonicalListingKey,
+              platform: listing.platform,
+              sellerId: listing.sellerId,
+              externalItemId: listing.externalItemId,
+              externalVariationId: listing.externalVariationId,
+              internalProductId: listing.internalProductId,
+              profileId: selectedProfileId,
+              mode,
+              targetMarginPctPoints: targetMarginInput,
+              psychologicalRounding: roundingMode,
+              currentListingPriceRs: listing.selectedPriceRs,
+              costRs: costInput,
+              costOrigin,
+              ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
+              ipiOrigin,
+              marketplace: {
+                commissionPctPoints: currentCommPct,
+                commissionOrigin: currentCommOrigin,
+                fixedFeeRs: currentFixedFee,
+                fixedFeeOrigin: currentFixedOrigin,
+                sellerShippingRs: currentShipping,
+                shippingOrigin: currentShipOrigin,
+                marketplaceRebateRs: rebateInput || "0",
+                rebateOrigin: "manual",
+                listingType: listing.marketplaceInputs.listingType ?? "any",
+                freeShipping: listing.marketplaceInputs.freeShipping ?? false,
+                lastSyncedAt: listing.lastSyncedAt,
+              },
+              saveSnapshot: false,
+              persistSelectedProfileOnListing: false,
+              notes: notesInput.trim() || null,
+            });
+
+            if (res.result.status === "ok" && "suggestedPriceRs" in res.result) {
+              setCommissionRsInput(
+                computeCommissionAmountFromPct(res.result.suggestedPriceRs, currentCommPct)
+              );
+            }
+          }
+        }
+      }
+
+      if (saveSnapshot) {
+        res = await apiRunPricingSimulation({
+          canonicalListingKey: listing.canonicalListingKey,
+          platform: listing.platform,
+          sellerId: listing.sellerId,
+          externalItemId: listing.externalItemId,
+          externalVariationId: listing.externalVariationId,
+          internalProductId: listing.internalProductId,
+          profileId: selectedProfileId,
+          mode,
+          priceRs: mode === "price_to_margin" ? priceInput : undefined,
+          targetMarginPctPoints:
+            mode === "margin_to_price" ? targetMarginInput : undefined,
+          psychologicalRounding: roundingMode,
+          currentListingPriceRs: listing.selectedPriceRs,
+          costRs: costInput,
+          costOrigin,
+          ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
+          ipiOrigin,
+          marketplace: {
+            commissionPctPoints: currentCommPct,
+            commissionOrigin: currentCommOrigin,
+            fixedFeeRs: currentFixedFee,
+            fixedFeeOrigin: currentFixedOrigin,
+            sellerShippingRs: currentShipping,
+            shippingOrigin: currentShipOrigin,
+            marketplaceRebateRs: rebateInput || "0",
+            rebateOrigin: "manual",
+            listingType: listing.marketplaceInputs.listingType ?? "any",
+            freeShipping: listing.marketplaceInputs.freeShipping ?? false,
+            lastSyncedAt: listing.lastSyncedAt,
+          },
+          saveSnapshot: true,
+          persistSelectedProfileOnListing: persistProfileOnSave,
+          notes: notesInput.trim() || null,
+        });
+      }
 
       setSimOutput({ mode: res.mode, result: res.result });
       if (saveSnapshot && res.savedSimulationId) {
@@ -332,50 +656,10 @@ export function ListingSimulationDrawer({
 
   const handleQuoteMlReadOnly = async () => {
     if (listing.platform !== "mercadolivre") return;
-    const targetPriceForQuote =
-      mode === "margin_to_price" &&
-      simOutput?.mode === "margin_to_price" &&
-      simOutput.result.status === "ok" &&
-      "suggestedPriceRs" in simOutput.result
-        ? simOutput.result.suggestedPriceRs
-        : priceInput || listing.selectedPriceRs;
-
-    setQuotingMl(true);
-    setSimError(null);
-    setMlQuoteBanner(null);
-    try {
-      const listingType =
-        listing.marketplaceInputs.listingType === "premium" ? "premium" : "classic";
-      const { quote } = await apiGetMlReadOnlyQuote({
-        canonicalListingKey: listing.canonicalListingKey,
-        sellerId: listing.sellerId,
-        externalItemId: listing.externalItemId,
-        simulatedPriceRs: targetPriceForQuote,
-        listingType,
-        freeShipping: Boolean(listing.marketplaceInputs.freeShipping),
-      });
-
-      setCommissionPctInput(quote.commissionPctPoints);
-      setCommissionOrigin(quote.origin);
-      setFixedFeeInput(quote.fixedFeeRs);
-      setFixedFeeOrigin(quote.origin);
-      setShippingInput(quote.sellerShippingRs);
-      setShippingOrigin(quote.origin);
-
-      setMlQuoteBanner(
-        `${quote.message} (${formatDateTimePtBr(quote.quotedAt)}${
-          quote.fromCache ? " • Cache 30 min" : ""
-        })`
-      );
-    } catch (err) {
-      setSimError(
-        err instanceof Error
-          ? err.message
-          : "Não foi possível cotar tarifa na API do Mercado Livre."
-      );
-    } finally {
-      setQuotingMl(false);
-    }
+    await fetchAndApplyMlLiveQuote(listing, activeReferencePriceForCommission, {
+      silentError: false,
+      autoRecalculate: true,
+    });
   };
 
   // Extrai o ForwardCalculatedResult ativo para exibir o detalhamento linha a linha
@@ -592,7 +876,13 @@ export function ListingSimulationDrawer({
                     type="text"
                     inputMode="decimal"
                     value={priceInput}
-                    onChange={(e) => setPriceInput(e.target.value)}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setPriceInput(nextVal);
+                      setCommissionRsInput(
+                        computeCommissionAmountFromPct(nextVal, commissionPctInput)
+                      );
+                    }}
                     placeholder="Ex: 164,90"
                     className="w-full rounded-lg border border-sky-400 bg-white px-3 py-2 text-sm font-bold font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                   />
@@ -638,8 +928,8 @@ export function ListingSimulationDrawer({
               )}
             </div>
 
-            {/* Campos Editáveis: Custo, IPI, Taxas, Frete e Retorno Manual */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-100">
+            {/* Campos Editáveis: Custo, IPI, Comissão (% e R$), Taxa Fixa, Frete Vendedor e Retorno Manual */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 pt-2 border-t border-slate-100">
               <div>
                 <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
                   Custo Produto (R$)
@@ -689,13 +979,46 @@ export function ListingSimulationDrawer({
                   inputMode="decimal"
                   value={commissionPctInput}
                   onChange={(e) => {
-                    setCommissionPctInput(e.target.value);
+                    const nextPct = e.target.value;
+                    setCommissionPctInput(nextPct);
+                    setCommissionRsInput(
+                      computeCommissionAmountFromPct(
+                        activeReferencePriceForCommission,
+                        nextPct
+                      )
+                    );
                     setCommissionOrigin("simulation_override");
                   }}
                   className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono font-semibold text-slate-900"
                 />
                 <span className="block text-[9px] text-slate-500 mt-0.5 truncate">
-                  {formatOriginLabelPtBr(commissionOrigin)}
+                  {quotingMl ? "Consultando API ML..." : formatOriginLabelPtBr(commissionOrigin)}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Comissão (R$)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={commissionRsInput}
+                  onChange={(e) => {
+                    const nextRs = e.target.value;
+                    setCommissionRsInput(nextRs);
+                    setCommissionPctInput(
+                      computeCommissionPctFromAmount(
+                        activeReferencePriceForCommission,
+                        nextRs
+                      )
+                    );
+                    setCommissionOrigin("simulation_override");
+                  }}
+                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono font-semibold text-slate-900"
+                />
+                <span className="block text-[9px] text-slate-500 mt-0.5 truncate">
+                  {quotingMl ? "Consultando API ML..." : formatOriginLabelPtBr(commissionOrigin)}
                 </span>
               </div>
 
@@ -733,7 +1056,7 @@ export function ListingSimulationDrawer({
                   className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono font-semibold text-slate-900"
                 />
                 <span className="block text-[9px] text-slate-500 mt-0.5 truncate">
-                  {formatOriginLabelPtBr(shippingOrigin)}
+                  {quotingMl ? "Consultando API ML..." : formatOriginLabelPtBr(shippingOrigin)}
                 </span>
               </div>
 
@@ -776,8 +1099,14 @@ export function ListingSimulationDrawer({
                   type="button"
                   onClick={() => {
                     if (listing.shopeeHistoricalReference) {
-                      setCommissionPctInput(
-                        listing.shopeeHistoricalReference.avgCommissionPctPoints
+                      const avgPct =
+                        listing.shopeeHistoricalReference.avgCommissionPctPoints;
+                      setCommissionPctInput(avgPct);
+                      setCommissionRsInput(
+                        computeCommissionAmountFromPct(
+                          activeReferencePriceForCommission,
+                          avgPct
+                        )
                       );
                       setCommissionOrigin("shopee_orders_avg_reference");
                       setShippingInput(listing.shopeeHistoricalReference.avgShippingRs);

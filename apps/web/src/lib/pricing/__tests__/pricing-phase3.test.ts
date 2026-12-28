@@ -1327,6 +1327,106 @@ test("Fase 3 Listagem & Cotação ML: deduplica ml_sale_options vs my_listings, 
   const q2 = (await q2Res.json()).quote;
   assert.equal(q2.fromCache, true);
   assert.equal(httpCalls.length, callsAfterFirst);
+
+  // Anúncio ME2 abaixo de R$ 79 (ex.: R$ 20,32 com free_shipping=false e free_shipping_by_meli=true) deve cotar list_cost real (R$ 6,85) e comissão em % + R$ (11,50% / R$ 2,34)
+  const sub79Fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = (init?.method || "GET").toUpperCase();
+    assert.equal(method, "GET");
+    const urlStr = String(input);
+    if (urlStr.includes("/listing_prices")) {
+      return new Response(
+        JSON.stringify({
+          sale_fee_amount: 2.34,
+          sale_fee_details: { percentage_fee: 11.5, fixed_fee: 0 },
+        }),
+        { status: 200 }
+      );
+    }
+    if (urlStr.includes("/shipping_options/free")) {
+      assert.ok(urlStr.includes("item_price=20.32"));
+      return new Response(
+        JSON.stringify({
+          coverage: {
+            all_country: { list_cost: 6.85, free_shipping_by_meli: true, billable_weight: 168 },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        id: "MLB555001",
+        seller_id: "1001",
+        category_id: "MLB194301",
+        condition: "new",
+        shipping: { mode: "me2", free_shipping: false, logistic_type: "cross_docking" },
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const sub79Res = await handleGetMlReadOnlyQuote(
+    makeJsonReq(
+      "/api/pricing/ml-quote?canonicalListingKey=mercadolivre:1001:MLB555001:root&sellerId=1001&externalItemId=MLB555001&simulatedPriceRs=20.32&listingType=classic&freeShipping=false",
+      "GET"
+    ),
+    {
+      db,
+      auth: USERS.orgAFinance,
+      resolveMlToken: async () => "fake-ml-oauth-token",
+      fetchFn: sub79Fetch,
+    }
+  );
+  assert.equal(sub79Res.status, 200);
+  const sub79Quote = (await sub79Res.json()).quote;
+  assert.equal(sub79Quote.commissionPctPoints, "11.50");
+  assert.equal(sub79Quote.commissionAmountRs, "2.34");
+  assert.equal(sub79Quote.fixedFeeRs, "0.00");
+  assert.equal(sub79Quote.sellerShippingRs, "6.85");
+
+  // Anúncio fora do Mercado Envios (mode="not_specified" e free_shipping=false) não cobra list_cost do ME2
+  const nonMe2Fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = String(input);
+    if (urlStr.includes("/listing_prices")) {
+      return new Response(
+        JSON.stringify({
+          sale_fee_amount: 62.49,
+          sale_fee_details: { percentage_fee: 11.5, fixed_fee: 0 },
+        }),
+        { status: 200 }
+      );
+    }
+    if (urlStr.includes("/shipping_options/free")) {
+      assert.fail("Anúncio not_specified sem frete grátis não deve consultar shipping_options/free");
+    }
+    return new Response(
+      JSON.stringify({
+        id: "MLB555001",
+        seller_id: "1001",
+        category_id: "MLB194301",
+        condition: "new",
+        shipping: { mode: "not_specified", free_shipping: false, logistic_type: "not_specified" },
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const nonMe2Res = await handleGetMlReadOnlyQuote(
+    makeJsonReq(
+      "/api/pricing/ml-quote?canonicalListingKey=mercadolivre:1001:MLB555001:root&sellerId=1001&externalItemId=MLB555001&simulatedPriceRs=543.40&listingType=classic&freeShipping=false",
+      "GET"
+    ),
+    {
+      db,
+      auth: USERS.orgAFinance,
+      resolveMlToken: async () => "fake-ml-oauth-token",
+      fetchFn: nonMe2Fetch,
+    }
+  );
+  assert.equal(nonMe2Res.status, 200);
+  const nonMe2Quote = (await nonMe2Res.json()).quote;
+  assert.equal(nonMe2Quote.sellerShippingRs, "0.00");
+  assert.equal(nonMe2Quote.commissionAmountRs, "62.49");
 });
 
 // ============================================================================

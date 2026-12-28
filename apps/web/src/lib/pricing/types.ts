@@ -267,6 +267,10 @@ export interface MarketplaceFeeInputs {
    * espelhando `ml_sale_options.sale_fee_pct` e `my_listings.sale_fee_pct`.
    */
   commissionPctPoints: DecimalInput;
+  /**
+   * Valor monetário em R$ da comissão variável (`sale_fee_amount` sem taxa fixa) retornado pela API ou calculado sobre o preço.
+   */
+  commissionAmountRs?: string;
   commissionOrigin?: ValueOrigin;
   commissionUpdatedAt?: string | null;
 

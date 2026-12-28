@@ -11,6 +11,8 @@ import {
 } from "../page-guard";
 import {
   buildDeParaCsvTemplate,
+  computeCommissionAmountFromPct,
+  computeCommissionPctFromAmount,
   formatCurrencyPtBr,
   formatOriginLabelPtBr,
   formatPctPtBr,
@@ -165,6 +167,12 @@ test("Fase 4 UI Helpers: formatação textual pt-BR sem float binário, convers�
   assert.equal(ratioStringToPctInput("0.7738"), "77.38");
   assert.equal(pctInputToRatioString("9,25"), "0.0925");
   assert.equal(pctInputToRatioString("77.38"), "0.7738");
+
+  // Sincronia bidirecional Comissão (%) <-> Comissão (R$) em ponto fixo (ex.: MLB1391359316 a R$ 20,32 e 11,50% = R$ 2,34)
+  assert.equal(computeCommissionAmountFromPct("20.32", "11.50"), "2.34");
+  assert.equal(computeCommissionAmountFromPct("23,10", "11,50"), "2.66");
+  assert.equal(computeCommissionPctFromAmount("20.32", "2.34"), "11.52");
+  assert.equal(computeCommissionPctFromAmount("100.00", "16.50"), "16.50");
 
   assert.equal(formatOriginLabelPtBr("ml_derived_estimate"), "Estimativa derivada ML");
   assert.equal(formatOriginLabelPtBr("shopee_store_rule"), "Regra editável da loja Shopee");

@@ -11,9 +11,9 @@ import type { MarketplaceFeeRuleSet, ValueOrigin } from "./types";
 const ML_QUOTE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutos
 const MAX_CACHE_ENTRIES_PER_LISTING = 15;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minuto
-const DEFAULT_MAX_LIVE_CALLS_PER_USER_WRITE = 15;
-const DEFAULT_MAX_LIVE_CALLS_PER_USER_READONLY = 5;
-const DEFAULT_MAX_LIVE_CALLS_PER_ORG = 45;
+const DEFAULT_MAX_LIVE_CALLS_PER_USER_WRITE = 60;
+const DEFAULT_MAX_LIVE_CALLS_PER_USER_READONLY = 30;
+const DEFAULT_MAX_LIVE_CALLS_PER_ORG = 180;
 
 const userQuoteTimestamps = new Map<string, number[]>();
 const orgQuoteTimestamps = new Map<string, number[]>();
@@ -162,6 +162,7 @@ export interface MlReadOnlyQuoteResult {
   simulatedPriceRs: string;
   listingType: "classic" | "premium";
   commissionPctPoints: string;
+  commissionAmountRs: string;
   fixedFeeRs: string;
   saleFeeAmountRs: string;
   sellerShippingRs: string;
@@ -211,7 +212,7 @@ export async function quoteMlFeeAndShippingReadOnly(params: {
   const priceDec = Decimal.from(params.simulatedPriceRs).round(2);
   const priceFixed = priceDec.toFixed(2);
   const cleanMlb = `MLB${externalItemId.replace(/^MLB-?/i, "").trim()}`;
-  const cacheKey = `${priceFixed}|${listingType}|${Boolean(params.freeShipping)}`;
+  const cacheKey = `v2|${priceFixed}|${listingType}`;
 
   // 0. Validação multi-tenant estrita de propriedade da loja e do anúncio
   await assertSellerAndItemBelongToOrganization({
@@ -241,10 +242,18 @@ export async function quoteMlFeeAndShippingReadOnly(params: {
   if (cachedEntry && cachedEntry.quotedAt) {
     const ageMs = Date.now() - Date.parse(String(cachedEntry.quotedAt));
     if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= ML_QUOTE_CACHE_TTL_MS) {
+      const cachedSaleFee = Decimal.from(cachedEntry.saleFeeAmountRs ?? 0);
+      const cachedFixed = Decimal.from(cachedEntry.fixedFeeRs ?? 0);
+      const cachedCommRs =
+        cachedEntry.commissionAmountRs !== undefined
+          ? String(cachedEntry.commissionAmountRs)
+          : Decimal.max(Decimal.ZERO, cachedSaleFee.sub(cachedFixed)).toFixed(2);
+
       return {
         simulatedPriceRs: priceFixed,
         listingType,
         commissionPctPoints: String(cachedEntry.commissionPctPoints),
+        commissionAmountRs: cachedCommRs,
         fixedFeeRs: String(cachedEntry.fixedFeeRs),
         saleFeeAmountRs: String(cachedEntry.saleFeeAmountRs),
         sellerShippingRs: String(cachedEntry.sellerShippingRs),
@@ -299,7 +308,8 @@ export async function quoteMlFeeAndShippingReadOnly(params: {
       tier?.commissionPctPoints ?? (listingType === "premium" ? "16.50" : "11.50")
     );
     const fixedFee = Decimal.from(tier?.fixedFeeRs ?? (priceDec.lt("79") ? "6.00" : "0.00"));
-    const saleFeeAmt = priceDec.mul(Decimal.fromPctPoints(commPct)).add(fixedFee);
+    const variableCommAmt = priceDec.mul(Decimal.fromPctPoints(commPct)).round(2);
+    const saleFeeAmt = variableCommAmt.add(fixedFee);
     const mustFreeShip =
       Boolean(tier?.freeShippingMandatory) || Boolean(params.freeShipping) || priceDec.gte("79");
     const shipCost = mustFreeShip ? Decimal.from(tier?.sellerShippingRs ?? "20.45") : Decimal.ZERO;
@@ -308,6 +318,7 @@ export async function quoteMlFeeAndShippingReadOnly(params: {
       simulatedPriceRs: priceFixed,
       listingType,
       commissionPctPoints: commPct.toFixed(2),
+      commissionAmountRs: variableCommAmt.toFixed(2),
       fixedFeeRs: fixedFee.toFixed(2),
       saleFeeAmountRs: saleFeeAmt.toFixed(2),
       sellerShippingRs: shipCost.toFixed(2),
@@ -334,6 +345,8 @@ export async function quoteMlFeeAndShippingReadOnly(params: {
 
   let categoryId = params.categoryId?.trim() || "";
   let itemFreeShipping = Boolean(params.freeShipping);
+  let shippingMode = "me2";
+  let itemCondition = "new";
 
   try {
     const itemRes = await fetchFn(
@@ -355,6 +368,12 @@ export async function quoteMlFeeAndShippingReadOnly(params: {
       if (itemJson?.shipping?.free_shipping !== undefined) {
         itemFreeShipping = Boolean(itemJson.shipping.free_shipping);
       }
+      if (itemJson?.shipping?.mode) {
+        shippingMode = String(itemJson.shipping.mode).toLowerCase();
+      }
+      if (itemJson?.condition) {
+        itemCondition = String(itemJson.condition).toLowerCase();
+      }
     }
   } catch (err) {
     if (err instanceof PricingApiError) throw err;
@@ -368,7 +387,18 @@ export async function quoteMlFeeAndShippingReadOnly(params: {
     lpQuery.set("category_id", categoryId);
   }
 
-  const shouldCheckFreeShipping = itemFreeShipping || priceDec.gte("79.00");
+  // No Mercado Livre Brasil, qualquer anúncio Mercado Envios (`me2`) novo paga `list_cost` em todas as faixas
+  // (inclusive < R$ 79 via `free_shipping_by_meli`, ex.: R$ 5,65 / R$ 6,85 / R$ 8,15). Apenas itens fora do ME2
+  // (`not_specified` / `custom`) sem frete grátis ou usados >= R$ 79 sem frete grátis ficam isentos.
+  const isNonMe2 = shippingMode === "not_specified" || shippingMode === "custom";
+  const isUsed = itemCondition === "used";
+  const shouldQuoteSellerShipping =
+    itemFreeShipping || (!isNonMe2 && (!isUsed || priceDec.lt("79.00")));
+
+  const shipQuery = new URLSearchParams({
+    item_id: cleanMlb,
+    item_price: priceFixed,
+  });
 
   try {
     const [lpRes, shipRes] = await Promise.all([
@@ -376,11 +406,11 @@ export async function quoteMlFeeAndShippingReadOnly(params: {
         `https://api.mercadolibre.com/sites/MLB/listing_prices?${lpQuery.toString()}`,
         { method: "GET", headers, cache: "no-store" }
       ),
-      shouldCheckFreeShipping
+      shouldQuoteSellerShipping
         ? fetchFn(
             `https://api.mercadolibre.com/users/${encodeURIComponent(
               sellerId
-            )}/shipping_options/free?item_id=${encodeURIComponent(cleanMlb)}`,
+            )}/shipping_options/free?${shipQuery.toString()}`,
             { method: "GET", headers, cache: "no-store" }
           ).catch(() => null)
         : Promise.resolve(null),
@@ -393,7 +423,9 @@ export async function quoteMlFeeAndShippingReadOnly(params: {
     }
 
     const lpData = await lpRes.json().catch(() => null);
-    const entry = Array.isArray(lpData) ? lpData[0] : lpData;
+    const entry = Array.isArray(lpData)
+      ? lpData.find((x: any) => x?.listing_type_id === listingTypeId) ?? lpData[0]
+      : lpData;
     if (!entry || entry.sale_fee_amount === undefined) {
       return buildLocalFallback("Resposta de tarifas do Mercado Livre sem dados.");
     }
@@ -412,22 +444,30 @@ export async function quoteMlFeeAndShippingReadOnly(params: {
             Decimal.ZERO,
             saleFeeAmt.sub(priceDec.mul(Decimal.fromPctPoints(pctDetails)))
           );
+    const commissionAmt = Decimal.max(Decimal.ZERO, saleFeeAmt.sub(fixedDetails));
 
     let shipCost = Decimal.ZERO;
-    if (shouldCheckFreeShipping && shipRes && shipRes.ok) {
+    if (shouldQuoteSellerShipping && shipRes && shipRes.ok) {
       const shipJson = await shipRes.json().catch(() => null);
+      const allCountry = shipJson?.coverage?.all_country;
       const rawListCost =
-        shipJson?.coverage?.all_country?.list_cost ??
-        shipJson?.coverage?.all_country?.cost ??
+        allCountry?.list_cost ??
+        allCountry?.cost ??
         shipJson?.list_cost ??
         0;
-      shipCost = Decimal.from(rawListCost);
+      const freeByMeli = Boolean(allCountry?.free_shipping_by_meli);
+      const sellerPays =
+        itemFreeShipping || (!isNonMe2 && !isUsed) || freeByMeli || (!isNonMe2 && priceDec.lt("79.00"));
+      if (sellerPays) {
+        shipCost = Decimal.from(rawListCost);
+      }
     }
 
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const quoteEntry = {
       commissionPctPoints: pctDetails.toFixed(2),
+      commissionAmountRs: commissionAmt.toFixed(2),
       fixedFeeRs: fixedDetails.toFixed(2),
       saleFeeAmountRs: saleFeeAmt.toFixed(2),
       sellerShippingRs: shipCost.toFixed(2),

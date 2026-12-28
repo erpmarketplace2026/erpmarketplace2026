@@ -2458,6 +2458,7 @@ export async function listOrganizationPricingListings(params: {
     let shopeeHistRef: (ShopeeOrdersHistoricalReference & { label: string }) | null = null;
 
     if (payload.platform === "mercadolivre") {
+      const mlListingType = payload.listingTypeRaw === "premium" ? "premium" : "classic";
       const mlFees = deriveMlFixedFeeFromSyncedListing({
         activePriceRs: activePriceStr,
         saleFeeAmountRs: payload.saleFeeAmountRs,
@@ -2465,20 +2466,59 @@ export async function listOrganizationPricingListings(params: {
         lastSyncedAt: payload.lastSyncedAt,
       });
 
+      const cachedQuoteMap =
+        override?.cached_ml_quote && typeof override.cached_ml_quote === "object"
+          ? (override.cached_ml_quote as Record<string, any>)
+          : null;
+      const cachedV2 = cachedQuoteMap?.[`v2|${priceSel.selectedPriceRs}|${mlListingType}`];
+      const useCachedLiveQuote =
+        Boolean(cachedV2) &&
+        (Decimal.from(payload.shippingCostRs).isZero() ||
+          priceSel.selectedPriceRs !== activePriceStr);
+
+      const resolvedCommPct = useCachedLiveQuote
+        ? Decimal.from(cachedV2.commissionPctPoints ?? mlFees.commissionPctPoints.value).toFixed(2)
+        : mlFees.commissionPctPoints.value;
+      const resolvedFixedFee = useCachedLiveQuote
+        ? Decimal.from(cachedV2.fixedFeeRs ?? mlFees.fixedFeeRs.value).toFixed(2)
+        : mlFees.fixedFeeRs.value;
+      const resolvedCommAmountRs = useCachedLiveQuote && cachedV2.commissionAmountRs !== undefined
+        ? Decimal.from(cachedV2.commissionAmountRs).toFixed(2)
+        : priceSel.selectedPriceRs === activePriceStr &&
+          Decimal.from(payload.saleFeeAmountRs).gt(Decimal.ZERO)
+        ? Decimal.max(
+            Decimal.ZERO,
+            Decimal.from(payload.saleFeeAmountRs).sub(Decimal.from(resolvedFixedFee))
+          ).toFixed(2)
+        : Decimal.from(priceSel.selectedPriceRs)
+            .mul(Decimal.fromPctPoints(resolvedCommPct))
+            .round(2)
+            .toFixed(2);
+      const resolvedShippingRs = useCachedLiveQuote
+        ? Decimal.from(cachedV2.sellerShippingRs ?? payload.shippingCostRs).toFixed(2)
+        : payload.shippingCostRs;
+
       marketplaceInputs = {
-        commissionPctPoints: mlFees.commissionPctPoints.value,
-        commissionOrigin: mlFees.commissionPctPoints.origin,
-        commissionUpdatedAt: mlFees.commissionPctPoints.updatedAt,
-        fixedFeeRs: mlFees.fixedFeeRs.value,
-        fixedFeeOrigin: mlFees.fixedFeeRs.origin,
-        sellerShippingRs: payload.shippingCostRs,
-        shippingOrigin: "api_ml",
+        commissionPctPoints: resolvedCommPct,
+        commissionAmountRs: resolvedCommAmountRs,
+        commissionOrigin: useCachedLiveQuote
+          ? "ml_live_quote_readonly"
+          : mlFees.commissionPctPoints.origin,
+        commissionUpdatedAt: useCachedLiveQuote
+          ? String(cachedV2.quotedAt || mlFees.commissionPctPoints.updatedAt || "")
+          : mlFees.commissionPctPoints.updatedAt,
+        fixedFeeRs: resolvedFixedFee,
+        fixedFeeOrigin: useCachedLiveQuote
+          ? "ml_live_quote_readonly"
+          : mlFees.fixedFeeRs.origin,
+        sellerShippingRs: resolvedShippingRs,
+        shippingOrigin: useCachedLiveQuote ? "ml_live_quote_readonly" : "api_ml",
         marketplaceRebateRs:
           override?.manual_rebate_rs !== null && override?.manual_rebate_rs !== undefined
             ? Decimal.from(override.manual_rebate_rs).toFixed(2)
             : "0.00",
         rebateOrigin: "manual",
-        listingType: payload.listingTypeRaw === "premium" ? "premium" : "classic",
+        listingType: mlListingType,
         weightGrams: internalProduct?.computed_total_weight_grams ?? null,
         freeShipping: payload.freeShipping,
         lastSyncedAt: payload.lastSyncedAt,
@@ -2506,9 +2546,14 @@ export async function listOrganizationPricingListings(params: {
         historicalOrdersRef: histObj,
       });
       shopeeHistRef = shpFees.historicalReference;
+      const shpCommAmountRs = Decimal.from(priceSel.selectedPriceRs)
+        .mul(Decimal.fromPctPoints(shpFees.commissionPctPoints.value))
+        .round(2)
+        .toFixed(2);
 
       marketplaceInputs = {
         commissionPctPoints: shpFees.commissionPctPoints.value,
+        commissionAmountRs: shpCommAmountRs,
         commissionOrigin: shpFees.commissionPctPoints.origin,
         commissionUpdatedAt: shpFees.commissionPctPoints.updatedAt,
         fixedFeeRs: shpFees.fixedFeeRs.value,
