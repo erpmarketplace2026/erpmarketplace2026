@@ -24,6 +24,7 @@ import {
   Download,
   Wallet,
   Package,
+  Calculator,
 } from "lucide-react";
 import {
   getCurrentUserProfileAndOrg,
@@ -32,12 +33,17 @@ import {
   type OrganizationInfo,
 } from "@/lib/services/auth";
 import { EXTENSION_VERSION } from "@/lib/extension/version";
+import {
+  PRICING_FLAG_CHANGED_EVENT,
+  shouldDisplayPricingInSidebar,
+} from "@/lib/pricing/pricing-client";
 
 function SidebarContent() {
   const [collapsed, setCollapsed] = useState(false);
   const [profile, setProfile] = useState<UserProfileInfo | null>(null);
   const [org, setOrg] = useState<OrganizationInfo | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [pricingEnabled, setPricingEnabled] = useState(false);
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
@@ -55,9 +61,26 @@ function SidebarContent() {
         setIsAuthenticated(res.isAuthenticated);
         setProfile(res.user);
         setOrg(res.organization);
+        if (res.isAuthenticated) {
+          fetch("/api/pricing/feature-status", { cache: "no-store" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((json) => setPricingEnabled(shouldDisplayPricingInSidebar(json)))
+            .catch(() => setPricingEnabled(false));
+        } else {
+          setPricingEnabled(false);
+        }
       });
     }
   }, [pathname, isAuthRoute]);
+
+  useEffect(() => {
+    const onFlagChanged = (ev: Event) => {
+      const custom = ev as CustomEvent<{ schemaReady?: boolean; enabled?: boolean }>;
+      setPricingEnabled(shouldDisplayPricingInSidebar(custom.detail));
+    };
+    window.addEventListener(PRICING_FLAG_CHANGED_EVENT, onFlagChanged);
+    return () => window.removeEventListener(PRICING_FLAG_CHANGED_EVENT, onFlagChanged);
+  }, []);
 
   if (isAuthRoute) {
     return null;
@@ -119,6 +142,16 @@ function SidebarContent() {
       icon: Package,
       badge: "ERP",
     },
+    ...(pricingEnabled
+      ? [
+          {
+            label: "Precificação & Margem",
+            href: "/precificacao",
+            icon: Calculator,
+            badge: "MC",
+          },
+        ]
+      : []),
     {
       label: "Gestão de Vendas & Repasse",
       href: "/vendas/gestao-diaria",

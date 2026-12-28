@@ -1,0 +1,1265 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeftRight,
+  BookmarkCheck,
+  Calculator,
+  CheckCircle2,
+  CloudDownload,
+  History,
+  Info,
+  Loader2,
+  Save,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import type { PsychologicalRoundingMode } from "@/lib/pricing/decimal";
+import type { PricingListingRowDto } from "@/lib/pricing/pricing-repository";
+import type {
+  ForwardCalculatedResult,
+  ForwardCalculationResult,
+  ReverseCalculationResult,
+  ValueOrigin,
+} from "@/lib/pricing/types";
+import {
+  apiGetMlReadOnlyQuote,
+  apiGetSavedSimulations,
+  apiRunPricingSimulation,
+  apiSaveSkuCost,
+  formatCurrencyPtBr,
+  formatDateTimePtBr,
+  formatOriginLabelPtBr,
+  formatPctPtBr,
+  ROUNDING_MODE_LABELS_PT_BR,
+  type PricingPermissionsDto,
+  type PricingProfileRecordDto,
+} from "@/lib/pricing/pricing-client";
+
+interface ListingSimulationDrawerProps {
+  listing: PricingListingRowDto | null;
+  allVisibleListings: PricingListingRowDto[];
+  profiles: PricingProfileRecordDto[];
+  permissions: PricingPermissionsDto;
+  defaultRoundingMode: PsychologicalRoundingMode;
+  onClose: () => void;
+  onSavedDataChanged: () => void;
+}
+
+export function ListingSimulationDrawer({
+  listing,
+  allVisibleListings,
+  profiles,
+  permissions,
+  defaultRoundingMode,
+  onClose,
+  onSavedDataChanged,
+}: ListingSimulationDrawerProps) {
+  const [mode, setMode] = useState<"price_to_margin" | "margin_to_price">(
+    "price_to_margin"
+  );
+  const [selectedProfileId, setSelectedProfileId] = useState<string>("");
+  const [priceMode, setPriceMode] = useState<"active_promo" | "base_full">(
+    "active_promo"
+  );
+  const [priceInput, setPriceInput] = useState<string>("");
+  const [targetMarginInput, setTargetMarginInput] = useState<string>("20.00");
+  const [roundingMode, setRoundingMode] =
+    useState<PsychologicalRoundingMode>(defaultRoundingMode);
+
+  const [costInput, setCostInput] = useState<string>("");
+  const [costOrigin, setCostOrigin] = useState<ValueOrigin>("manual");
+  const [ipiInput, setIpiInput] = useState<string>("0");
+  const [ipiOrigin, setIpiOrigin] = useState<ValueOrigin>("manual");
+
+  const [commissionPctInput, setCommissionPctInput] = useState<string>("11.5");
+  const [commissionOrigin, setCommissionOrigin] = useState<ValueOrigin>("api_ml");
+  const [fixedFeeInput, setFixedFeeInput] = useState<string>("0");
+  const [fixedFeeOrigin, setFixedFeeOrigin] = useState<ValueOrigin>("api_ml");
+  const [shippingInput, setShippingInput] = useState<string>("0");
+  const [shippingOrigin, setShippingOrigin] = useState<ValueOrigin>("api_ml");
+  const [rebateInput, setRebateInput] = useState<string>("0");
+
+  const [notesInput, setNotesInput] = useState<string>("");
+  const [persistProfileOnSave, setPersistProfileOnSave] = useState<boolean>(true);
+
+  const [simulating, setSimulating] = useState<boolean>(false);
+  const [savingCost, setSavingCost] = useState<boolean>(false);
+  const [quotingMl, setQuotingMl] = useState<boolean>(false);
+  const [mlQuoteBanner, setMlQuoteBanner] = useState<string | null>(null);
+  const [simError, setSimError] = useState<string | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+
+  const [simOutput, setSimOutput] = useState<{
+    mode: "price_to_margin" | "margin_to_price";
+    result: ForwardCalculationResult | ReverseCalculationResult;
+  } | null>(null);
+
+  const [savedHistory, setSavedHistory] = useState<Array<Record<string, any>>>([]);
+  const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
+
+  const loadHistory = useCallback(async (canonicalKey: string) => {
+    setLoadingHistory(true);
+    try {
+      const res = await apiGetSavedSimulations(canonicalKey);
+      setSavedHistory(res.simulations ?? []);
+    } catch {
+      setSavedHistory([]);
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!listing) return;
+    const fallbackProfileId =
+      listing.selectedProfileId ||
+      profiles.find((p) => p.isActive)?.id ||
+      profiles[0]?.id ||
+      "";
+
+    setMode("price_to_margin");
+    setSelectedProfileId(fallbackProfileId);
+    setPriceMode(listing.selectedPriceMode);
+    setPriceInput(listing.selectedPriceRs);
+    setTargetMarginInput(
+      listing.calculation.status === "ok" &&
+        listing.calculation.marginPctOnNetRevenue
+        ? listing.calculation.marginPctOnNetRevenue
+        : "20.00"
+    );
+    setRoundingMode(defaultRoundingMode);
+
+    setCostInput(listing.costRs ?? "");
+    setCostOrigin((listing.costOrigin as ValueOrigin) || "manual");
+    setIpiInput(listing.ipiPctPoints ?? "0");
+    setIpiOrigin((listing.ipiOrigin as ValueOrigin) || "manual");
+
+    setCommissionPctInput(String(listing.marketplaceInputs.commissionPctPoints ?? "11.5"));
+    setCommissionOrigin(listing.marketplaceInputs.commissionOrigin ?? "api_ml");
+    setFixedFeeInput(String(listing.marketplaceInputs.fixedFeeRs ?? "0"));
+    setFixedFeeOrigin(listing.marketplaceInputs.fixedFeeOrigin ?? "api_ml");
+    setShippingInput(String(listing.marketplaceInputs.sellerShippingRs ?? "0"));
+    setShippingOrigin(listing.marketplaceInputs.shippingOrigin ?? "api_ml");
+    setRebateInput(String(listing.marketplaceInputs.marketplaceRebateRs ?? "0"));
+
+    setNotesInput("");
+    setMlQuoteBanner(null);
+    setSimError(null);
+    setFeedbackMsg(null);
+    setSimOutput({
+      mode: "price_to_margin",
+      result: listing.calculation,
+    });
+
+    loadHistory(listing.canonicalListingKey);
+  }, [listing, profiles, defaultRoundingMode, loadHistory]);
+
+  const siblingListings = useMemo(() => {
+    if (!listing) return [];
+    return allVisibleListings.filter((other) => {
+      if (other.canonicalListingKey === listing.canonicalListingKey) return true;
+      if (
+        listing.internalProductId &&
+        other.internalProductId === listing.internalProductId
+      ) {
+        return true;
+      }
+      if (
+        listing.sku &&
+        other.sku &&
+        listing.sku.trim().toUpperCase() === other.sku.trim().toUpperCase()
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }, [listing, allVisibleListings]);
+
+  if (!listing) return null;
+
+  const handleSwitchPromoOrBase = (nextMode: "active_promo" | "base_full") => {
+    setPriceMode(nextMode);
+    const nextPrice =
+      nextMode === "active_promo" && listing.promoPriceRs
+        ? listing.promoPriceRs
+        : listing.baseFullPriceRs;
+    setPriceInput(nextPrice);
+  };
+
+  const executeSimulation = async (saveSnapshot: boolean) => {
+    setSimError(null);
+    setFeedbackMsg(null);
+
+    if (!costInput || Number(costInput.replace(",", ".")) <= 0) {
+      setSimError(
+        "Informe um custo unitário maior que zero para executar a simulação (você pode usar só nesta simulação ou salvar no cadastro do SKU)."
+      );
+      return;
+    }
+
+    setSimulating(true);
+    try {
+      const res = await apiRunPricingSimulation({
+        canonicalListingKey: listing.canonicalListingKey,
+        platform: listing.platform,
+        sellerId: listing.sellerId,
+        externalItemId: listing.externalItemId,
+        externalVariationId: listing.externalVariationId,
+        internalProductId: listing.internalProductId,
+        profileId: selectedProfileId,
+        mode,
+        priceRs: mode === "price_to_margin" ? priceInput : undefined,
+        targetMarginPctPoints:
+          mode === "margin_to_price" ? targetMarginInput : undefined,
+        psychologicalRounding: roundingMode,
+        currentListingPriceRs: listing.selectedPriceRs,
+        costRs: costInput,
+        costOrigin,
+        ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
+        ipiOrigin,
+        marketplace: {
+          commissionPctPoints: commissionPctInput,
+          commissionOrigin,
+          fixedFeeRs: fixedFeeInput || "0",
+          fixedFeeOrigin,
+          sellerShippingRs: shippingInput || "0",
+          shippingOrigin,
+          marketplaceRebateRs: rebateInput || "0",
+          rebateOrigin: "manual",
+          listingType: listing.marketplaceInputs.listingType ?? "any",
+          freeShipping: listing.marketplaceInputs.freeShipping ?? false,
+          lastSyncedAt: listing.lastSyncedAt,
+        },
+        saveSnapshot,
+        persistSelectedProfileOnListing: saveSnapshot && persistProfileOnSave,
+        notes: notesInput.trim() || null,
+      });
+
+      setSimOutput({ mode: res.mode, result: res.result });
+      if (saveSnapshot && res.savedSimulationId) {
+        setFeedbackMsg(
+          "Simulação salva com snapshot completo (entradas, versão exata do perfil e fórmula)."
+        );
+        await loadHistory(listing.canonicalListingKey);
+        onSavedDataChanged();
+      }
+    } catch (err) {
+      setSimError(
+        err instanceof Error ? err.message : "Falha ao executar simulação."
+      );
+    } finally {
+      setSimulating(false);
+    }
+  };
+
+  const handleSaveCostToSkuOrListing = async () => {
+    setSimError(null);
+    setFeedbackMsg(null);
+    setSavingCost(true);
+    try {
+      if (listing.internalProductId) {
+        await apiSaveSkuCost({
+          target: "product",
+          productId: listing.internalProductId,
+          costRs: costInput,
+          ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
+          defaultProfileId: selectedProfileId || null,
+        });
+        setCostOrigin("manual");
+        setIpiOrigin("manual");
+        setFeedbackMsg(
+          `Custo e IPI manuais salvos no cadastro do produto ERP (${listing.internalProductSku || "SKU"}).`
+        );
+      } else {
+        await apiSaveSkuCost({
+          target: "listing_override",
+          canonicalListingKey: listing.canonicalListingKey,
+          platform: listing.platform,
+          sellerId: listing.sellerId,
+          externalItemId: listing.externalItemId,
+          externalVariationId: listing.externalVariationId,
+          costRs: costInput,
+          ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
+          defaultProfileId: selectedProfileId || null,
+          manualRebateRs: rebateInput || "0",
+          preferredPriceMode: priceMode,
+        });
+        setCostOrigin("manual");
+        setIpiOrigin("manual");
+        setFeedbackMsg(
+          "Custo, IPI e perfil salvos localmente neste anúncio (enquanto não houver vínculo com produto interno ERP)."
+        );
+      }
+      onSavedDataChanged();
+    } catch (err) {
+      setSimError(
+        err instanceof Error ? err.message : "Erro ao salvar custo/IPI."
+      );
+    } finally {
+      setSavingCost(false);
+    }
+  };
+
+  const handleResolveProtheusDivergence = async (
+    resolution: "keep_manual" | "accept_protheus"
+  ) => {
+    if (!listing.internalProductId) return;
+    setSavingCost(true);
+    setSimError(null);
+    try {
+      await apiSaveSkuCost({
+        target: "resolve_protheus_divergence",
+        productId: listing.internalProductId,
+        divergenceResolution: resolution,
+      });
+      setFeedbackMsg(
+        resolution === "keep_manual"
+          ? "Divergência resolvida: valor manual mantido com prioridade."
+          : "Divergência resolvida: valores do Protheus aceitos para este SKU."
+      );
+      onSavedDataChanged();
+    } catch (err) {
+      setSimError(
+        err instanceof Error ? err.message : "Erro ao resolver divergência."
+      );
+    } finally {
+      setSavingCost(false);
+    }
+  };
+
+  const handleQuoteMlReadOnly = async () => {
+    if (listing.platform !== "mercadolivre") return;
+    const targetPriceForQuote =
+      mode === "margin_to_price" &&
+      simOutput?.mode === "margin_to_price" &&
+      simOutput.result.status === "ok" &&
+      "suggestedPriceRs" in simOutput.result
+        ? simOutput.result.suggestedPriceRs
+        : priceInput || listing.selectedPriceRs;
+
+    setQuotingMl(true);
+    setSimError(null);
+    setMlQuoteBanner(null);
+    try {
+      const listingType =
+        listing.marketplaceInputs.listingType === "premium" ? "premium" : "classic";
+      const { quote } = await apiGetMlReadOnlyQuote({
+        canonicalListingKey: listing.canonicalListingKey,
+        sellerId: listing.sellerId,
+        externalItemId: listing.externalItemId,
+        simulatedPriceRs: targetPriceForQuote,
+        listingType,
+        freeShipping: Boolean(listing.marketplaceInputs.freeShipping),
+      });
+
+      setCommissionPctInput(quote.commissionPctPoints);
+      setCommissionOrigin(quote.origin);
+      setFixedFeeInput(quote.fixedFeeRs);
+      setFixedFeeOrigin(quote.origin);
+      setShippingInput(quote.sellerShippingRs);
+      setShippingOrigin(quote.origin);
+
+      setMlQuoteBanner(
+        `${quote.message} (${formatDateTimePtBr(quote.quotedAt)}${
+          quote.fromCache ? " • Cache 30 min" : ""
+        })`
+      );
+    } catch (err) {
+      setSimError(
+        err instanceof Error
+          ? err.message
+          : "Não foi possível cotar tarifa na API do Mercado Livre."
+      );
+    } finally {
+      setQuotingMl(false);
+    }
+  };
+
+  // Extrai o ForwardCalculatedResult ativo para exibir o detalhamento linha a linha
+  let activeForward: ForwardCalculatedResult | null = null;
+  let activeReverse: Extract<ReverseCalculationResult, { status: "ok" }> | null =
+    null;
+
+  if (simOutput) {
+    if (simOutput.mode === "price_to_margin" && simOutput.result.status === "ok") {
+      activeForward = simOutput.result as ForwardCalculatedResult;
+    } else if (
+      simOutput.mode === "margin_to_price" &&
+      simOutput.result.status === "ok"
+    ) {
+      activeReverse = simOutput.result as Extract<
+        ReverseCalculationResult,
+        { status: "ok" }
+      >;
+      activeForward = activeReverse.realMarginAtSuggestedPrice;
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-slate-950/45"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Simulador de Precificação — ${listing.title}`}
+    >
+      <div className="w-full max-w-4xl bg-[#F4F6F8] h-full flex flex-col shadow-2xl border-l border-slate-300">
+        {/* Cabeçalho Fixo */}
+        <div className="bg-slate-900 text-white px-5 py-3.5 flex items-start justify-between gap-4 shrink-0">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                  listing.platform === "mercadolivre"
+                    ? "bg-[#FFE600] text-slate-950"
+                    : "bg-[#EE4D2D] text-white"
+                }`}
+              >
+                {listing.platform === "mercadolivre" ? "MERCADO LIVRE" : "SHOPEE"} •{" "}
+                {listing.listingTypeLabel}
+              </span>
+              <span className="text-xs font-semibold text-slate-300">
+                {listing.storeName}
+              </span>
+              <span className="text-[11px] font-mono text-sky-300">
+                {listing.externalItemId}
+              </span>
+              <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 font-semibold inline-flex items-center gap-1">
+                <ShieldCheck className="w-3 h-3" />
+                Somente simulação (nunca altera o anúncio no marketplace)
+              </span>
+            </div>
+            <h2 className="text-sm font-bold text-white truncate">
+              {listing.title}
+            </h2>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+              <span>SKU Anúncio: {listing.sku || "—"}</span>
+              <span>
+                Produto ERP:{" "}
+                {listing.internalProductSku
+                  ? `${listing.internalProductSku} (${listing.internalProductName})`
+                  : "Não vinculado (usando custo manual)"}
+              </span>
+              <span>Último sync: {formatDateTimePtBr(listing.lastSyncedAt)}</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar simulador"
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Corpo com Scroll */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {/* Alertas de Feedback / Erro / Divergência Protheus */}
+          {feedbackMsg && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-start gap-2 text-xs text-emerald-900">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span className="font-semibold">{feedbackMsg}</span>
+            </div>
+          )}
+
+          {simError && (
+            <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 flex items-start gap-2 text-xs text-rose-900">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span className="font-semibold">{simError}</span>
+            </div>
+          )}
+
+          {listing.hasProtheusDivergence && permissions.canDraft && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <strong>Divergência de custo/IPI com o Protheus detectada:</strong>{" "}
+                  seu valor manual foi preservado e não foi sobrescrito. Escolha qual valor
+                  deseja manter no cadastro do SKU.
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={savingCost}
+                  onClick={() => handleResolveProtheusDivergence("keep_manual")}
+                  className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-400 text-amber-900 font-bold text-[11px] hover:bg-amber-100"
+                >
+                  Manter Manual
+                </button>
+                <button
+                  type="button"
+                  disabled={savingCost}
+                  onClick={() => handleResolveProtheusDivergence("accept_protheus")}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-700 text-white font-bold text-[11px] hover:bg-amber-800"
+                >
+                  Aceitar Protheus
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Bloco 1: Modo Bidirecional + Seleção de Perfil + Alternância Promo/Cheio */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setMode("price_to_margin")}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 transition ${
+                    mode === "price_to_margin"
+                      ? "bg-slate-900 text-white shadow-2xs"
+                      : "text-slate-700 hover:text-slate-900"
+                  }`}
+                >
+                  <Calculator className="w-3.5 h-3.5" />
+                  <span>1. Preço → Margem</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode("margin_to_price")}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 transition ${
+                    mode === "margin_to_price"
+                      ? "bg-sky-700 text-white shadow-2xs"
+                      : "text-slate-700 hover:text-slate-900"
+                  }`}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  <span>2. Margem → Preço</span>
+                </button>
+              </div>
+
+              {listing.hasActivePromotion && (
+                <div className="inline-flex items-center gap-1.5 text-[11px]">
+                  <span className="font-semibold text-slate-600">Base do anúncio:</span>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchPromoOrBase("active_promo")}
+                    className={`px-2.5 py-1 rounded border font-bold ${
+                      priceMode === "active_promo"
+                        ? "bg-emerald-600 text-white border-emerald-700"
+                        : "bg-white text-slate-700 border-slate-300"
+                    }`}
+                  >
+                    Promo Ativa ({formatCurrencyPtBr(listing.promoPriceRs)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchPromoOrBase("base_full")}
+                    className={`px-2.5 py-1 rounded border font-bold ${
+                      priceMode === "base_full"
+                        ? "bg-slate-800 text-white border-slate-900"
+                        : "bg-white text-slate-700 border-slate-300"
+                    }`}
+                  >
+                    Preço Cheio ({formatCurrencyPtBr(listing.baseFullPriceRs)})
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Perfil Fiscal / Categoria
+                </label>
+                <select
+                  value={selectedProfileId}
+                  onChange={(e) => setSelectedProfileId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-slate-900"
+                >
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.family === "ttd_478" ? "TTD 478" : p.family === "cs" ? "CS" : "Custom"} • v
+                      {p.publishedDefinition?.versionNumber ?? 1})
+                      {!p.isActive ? " [Inativo]" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {mode === "price_to_margin" ? (
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Preço de Venda Simulado (R$)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={priceInput}
+                    onChange={(e) => setPriceInput(e.target.value)}
+                    placeholder="Ex: 164,90"
+                    className="w-full rounded-lg border border-sky-400 bg-white px-3 py-2 text-sm font-bold font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                  />
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Margem Desejada (% s/ Receita Líquida)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={targetMarginInput}
+                      onChange={(e) => setTargetMarginInput(e.target.value)}
+                      placeholder="Ex: 20,00"
+                      className="w-full rounded-lg border border-sky-400 bg-white px-3 py-2 text-sm font-bold font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Arredondamento Psicológico
+                    </label>
+                    <select
+                      value={roundingMode}
+                      onChange={(e) =>
+                        setRoundingMode(e.target.value as PsychologicalRoundingMode)
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-slate-900"
+                    >
+                      {(
+                        Object.keys(
+                          ROUNDING_MODE_LABELS_PT_BR
+                        ) as PsychologicalRoundingMode[]
+                      ).map((rk) => (
+                        <option key={rk} value={rk}>
+                          {ROUNDING_MODE_LABELS_PT_BR[rk]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Campos Editáveis: Custo, IPI, Taxas, Frete e Retorno Manual */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-100">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Custo Produto (R$)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={costInput}
+                  onChange={(e) => {
+                    setCostInput(e.target.value);
+                    setCostOrigin("simulation_override");
+                  }}
+                  placeholder="0,00"
+                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono font-semibold text-slate-900"
+                />
+                <span className="block text-[9px] text-slate-500 mt-0.5 truncate">
+                  {formatOriginLabelPtBr(costOrigin)}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  IPI (%)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={ipiInput}
+                  onChange={(e) => {
+                    setIpiInput(e.target.value);
+                    setIpiOrigin("simulation_override");
+                  }}
+                  placeholder="0,00"
+                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono font-semibold text-slate-900"
+                />
+                <span className="block text-[9px] text-slate-500 mt-0.5 truncate">
+                  {formatOriginLabelPtBr(ipiOrigin)}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Comissão (%)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={commissionPctInput}
+                  onChange={(e) => {
+                    setCommissionPctInput(e.target.value);
+                    setCommissionOrigin("simulation_override");
+                  }}
+                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono font-semibold text-slate-900"
+                />
+                <span className="block text-[9px] text-slate-500 mt-0.5 truncate">
+                  {formatOriginLabelPtBr(commissionOrigin)}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Taxa Fixa (R$)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={fixedFeeInput}
+                  onChange={(e) => {
+                    setFixedFeeInput(e.target.value);
+                    setFixedFeeOrigin("simulation_override");
+                  }}
+                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono font-semibold text-slate-900"
+                />
+                <span className="block text-[9px] text-slate-500 mt-0.5 truncate">
+                  {formatOriginLabelPtBr(fixedFeeOrigin)}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Frete Vendedor (R$)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={shippingInput}
+                  onChange={(e) => {
+                    setShippingInput(e.target.value);
+                    setShippingOrigin("simulation_override");
+                  }}
+                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono font-semibold text-slate-900"
+                />
+                <span className="block text-[9px] text-slate-500 mt-0.5 truncate">
+                  {formatOriginLabelPtBr(shippingOrigin)}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Retorno / Subsídio (R$)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={rebateInput}
+                  onChange={(e) => setRebateInput(e.target.value)}
+                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono font-semibold text-slate-900"
+                />
+                <span className="block text-[9px] text-slate-500 mt-0.5 truncate">
+                  Retorno manual
+                </span>
+              </div>
+            </div>
+
+            {/* Referência Histórica Shopee Rotulada (nunca substitui a regra em silêncio) */}
+            {listing.shopeeHistoricalReference && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-700">
+                <div className="flex items-center gap-2">
+                  <Info className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  <span>
+                    <strong>Referência histórica de pedidos Shopee:</strong> comissão média{" "}
+                    <strong>
+                      {formatPctPtBr(listing.shopeeHistoricalReference.avgCommissionPctPoints)}
+                    </strong>{" "}
+                    e frete médio{" "}
+                    <strong>
+                      {formatCurrencyPtBr(listing.shopeeHistoricalReference.avgShippingRs)}
+                    </strong>{" "}
+                    ({listing.shopeeHistoricalReference.ordersCount} pedidos — apenas
+                    referência, não altera a regra da loja automaticamente).
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (listing.shopeeHistoricalReference) {
+                      setCommissionPctInput(
+                        listing.shopeeHistoricalReference.avgCommissionPctPoints
+                      );
+                      setCommissionOrigin("shopee_orders_avg_reference");
+                      setShippingInput(listing.shopeeHistoricalReference.avgShippingRs);
+                      setShippingOrigin("shopee_orders_avg_reference");
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[10px] font-bold text-slate-800 shrink-0"
+                >
+                  Testar média nesta simulação
+                </button>
+              </div>
+            )}
+
+            {/* Banner de Cotação Oficial ML (GET Read-Only) */}
+            {mlQuoteBanner && (
+              <div className="bg-sky-50 border border-sky-200 rounded-lg p-2.5 text-[11px] text-sky-900 font-medium">
+                {mlQuoteBanner}
+              </div>
+            )}
+
+            {/* Botões de Ação: Simular (só nesta simulação), Salvar Custo no SKU e Cotar à API ML */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                {listing.platform === "mercadolivre" && (
+                  <button
+                    type="button"
+                    disabled={quotingMl}
+                    onClick={handleQuoteMlReadOnly}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold disabled:opacity-50"
+                    title="Consulta GET somente leitura às tabelas de tarifas e frete do Mercado Livre"
+                  >
+                    {quotingMl ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CloudDownload className="w-3.5 h-3.5" />
+                    )}
+                    <span>Cotar à API ML (GET)</span>
+                  </button>
+                )}
+
+                {permissions.canDraft && (
+                  <button
+                    type="button"
+                    disabled={savingCost || !costInput}
+                    onClick={handleSaveCostToSkuOrListing}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold disabled:opacity-50"
+                  >
+                    {savingCost ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {listing.internalProductId
+                        ? "Salvar Custo/IPI no Cadastro do SKU"
+                        : "Salvar Custo/IPI neste Anúncio"}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={simulating}
+                onClick={() => executeSimulation(false)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold shadow-xs disabled:opacity-50"
+              >
+                {simulating ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Calculator className="w-3.5 h-3.5" />
+                )}
+                <span>Recalcular (usar só nesta simulação)</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Bloco 2: Resultado Principal da Simulação */}
+          {simOutput && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-3">
+              {simOutput.result.status === "impossible" ? (
+                <div className="bg-rose-50 border border-rose-300 rounded-lg p-3.5 flex items-start gap-2.5 text-xs text-rose-900">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="font-bold block mb-0.5">
+                      Margem matematicamente impossível neste perfil/taxa
+                    </strong>
+                    <span>{simOutput.result.message}</span>
+                  </div>
+                </div>
+              ) : simOutput.result.status === "pending" ? (
+                <div className="bg-amber-50 border border-amber-300 rounded-lg p-3.5 flex items-start gap-2.5 text-xs text-amber-900">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="font-bold block mb-0.5">
+                      Dados pendentes para concluir o cálculo
+                    </strong>
+                    <span>{simOutput.result.message}</span>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* Se modo Margem -> Preço, destaca Preço Exato, Preço Sugerido Arredondado e Mudança de Faixa */}
+                  {activeReverse && (
+                    <div className="bg-sky-50/80 border border-sky-200 rounded-lg p-3 space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-500">
+                            Preço Reverso Exato
+                          </span>
+                          <div className="text-sm font-bold font-mono text-slate-800">
+                            {activeReverse.exactPriceFormatted}
+                          </div>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-sky-800">
+                            Preço Sugerido Final
+                          </span>
+                          <div className="text-base font-black font-mono text-sky-950">
+                            {activeReverse.suggestedPriceFormatted}
+                          </div>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-emerald-800">
+                            Margem Real Pós-Arredondamento
+                          </span>
+                          <div className="text-sm font-bold font-mono text-emerald-900">
+                            {activeReverse.realMarginAtSuggestedPrice.marginRsFormatted} (
+                            {activeReverse.realMarginAtSuggestedPrice
+                              .marginPctOnNetRevenueFormatted || "Prejuízo"}
+                            )
+                          </div>
+                        </div>
+                      </div>
+
+                      {activeReverse.bandChange && (
+                        <div className="bg-amber-50 border border-amber-300 rounded p-2 text-[11px] text-amber-950 flex items-start gap-2">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <span>
+                            <strong>Mudança automática de faixa detectada e estabilizada:</strong>{" "}
+                            {activeReverse.bandChange.message}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* KPIs Financeiros do Resultado Direto / Pós-Arredondamento */}
+                  {activeForward && (
+                    <>
+                      {activeForward.isLoss && activeForward.lossAlertMessage && (
+                        <div className="bg-rose-50 border border-rose-300 rounded-lg p-3 text-xs text-rose-900 font-semibold flex items-center gap-2">
+                          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                          <span>{activeForward.lossAlertMessage}</span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                          <span className="text-[10px] font-bold uppercase text-slate-500">
+                            Preço Base Calculado
+                          </span>
+                          <div className="text-sm font-black font-mono text-slate-900 mt-0.5">
+                            {activeForward.priceFormatted}
+                          </div>
+                        </div>
+
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                          <span className="text-[10px] font-bold uppercase text-slate-500">
+                            Receita Líquida
+                          </span>
+                          <div className="text-sm font-black font-mono text-slate-900 mt-0.5">
+                            {activeForward.netRevenueFormatted}
+                          </div>
+                        </div>
+
+                        <div
+                          className={`p-3 rounded-lg border ${
+                            activeForward.isLoss
+                              ? "bg-rose-50 border-rose-200"
+                              : "bg-emerald-50 border-emerald-200"
+                          }`}
+                        >
+                          <span className="text-[10px] font-bold uppercase text-slate-600">
+                            Margem Contribuição (R$)
+                          </span>
+                          <div
+                            className={`text-sm font-black font-mono mt-0.5 ${
+                              activeForward.isLoss ? "text-rose-800" : "text-emerald-900"
+                            }`}
+                          >
+                            {activeForward.marginRsFormatted}
+                          </div>
+                        </div>
+
+                        <div
+                          className={`p-3 rounded-lg border ${
+                            activeForward.isLoss
+                              ? "bg-rose-50 border-rose-200"
+                              : "bg-emerald-50 border-emerald-200"
+                          }`}
+                        >
+                          <span className="text-[10px] font-bold uppercase text-slate-600">
+                            MC % (s/ Receita Líquida)
+                          </span>
+                          <div
+                            className={`text-sm font-black font-mono mt-0.5 ${
+                              activeForward.isLoss ? "text-rose-800" : "text-emerald-900"
+                            }`}
+                          >
+                            {activeForward.marginPctOnNetRevenueFormatted ??
+                              "Prejuízo (sem %)"}
+                          </div>
+                          {activeForward.marginPctOnPriceFormatted && (
+                            <div className="text-[10px] text-slate-600 font-mono">
+                              s/ Preço: {activeForward.marginPctOnPriceFormatted}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Avisos rotulados do motor */}
+                      {activeForward.warnings.length > 0 && (
+                        <div className="space-y-1">
+                          {activeForward.warnings.map((w, idx) => (
+                            <div
+                              key={`${w.code}-${idx}`}
+                              className="text-[11px] px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 text-slate-700 flex items-center gap-2"
+                            >
+                              <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              <span>{w.message}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Detalhamento Linha a Linha ("Para onde vai cada real do preço") */}
+                      <div className="pt-2">
+                        <h3 className="text-xs font-bold text-slate-900 mb-2">
+                          Detalhamento Linha a Linha — Para onde vai cada real do preço
+                        </h3>
+                        <div className="border border-slate-200 rounded-lg overflow-hidden">
+                          <table className="w-full text-xs border-collapse">
+                            <thead>
+                              <tr className="bg-slate-100 text-slate-700 text-[10px] font-bold uppercase">
+                                <th className="px-3 py-2 text-left">Componente</th>
+                                <th className="px-3 py-2 text-left">Origem</th>
+                                <th className="px-3 py-2 text-right">Valor</th>
+                                <th className="px-3 py-2 text-right">% do Preço</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {activeForward.breakdown.map((line) => {
+                                const isHighlight =
+                                  line.category === "net_revenue" ||
+                                  line.category === "margin";
+                                return (
+                                  <tr
+                                    key={line.key}
+                                    className={`border-t border-slate-200/80 ${
+                                      isHighlight
+                                        ? "bg-slate-50 font-bold text-slate-950"
+                                        : "text-slate-700"
+                                    }`}
+                                  >
+                                    <td className="px-3 py-1.5">{line.label}</td>
+                                    <td className="px-3 py-1.5 text-[10px] text-slate-500">
+                                      {line.origin
+                                        ? formatOriginLabelPtBr(line.origin)
+                                        : "Fórmula do perfil"}
+                                    </td>
+                                    <td className="px-3 py-1.5 text-right font-mono">
+                                      {line.formatted}
+                                    </td>
+                                    <td className="px-3 py-1.5 text-right font-mono text-[11px] text-slate-500">
+                                      {line.shareOfPricePct
+                                        ? formatPctPtBr(line.shareOfPricePct)
+                                        : "—"}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      {/* Salvar Simulação com Snapshot Completo */}
+                      {permissions.canSaveSimulation ? (
+                        <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1">
+                            <input
+                              type="text"
+                              value={notesInput}
+                              onChange={(e) => setNotesInput(e.target.value)}
+                              placeholder="Observação opcional desta simulação..."
+                              className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
+                            />
+                            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 shrink-0 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={persistProfileOnSave}
+                                onChange={(e) =>
+                                  setPersistProfileOnSave(e.target.checked)
+                                }
+                                className="rounded border-slate-300 text-sky-600"
+                              />
+                              <span>Fixar perfil no anúncio</span>
+                            </label>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={simulating}
+                            onClick={() => executeSimulation(true)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs disabled:opacity-50 shrink-0"
+                          >
+                            <BookmarkCheck className="w-3.5 h-3.5" />
+                            <span>Salvar Simulação (Snapshot)</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="pt-2 text-[11px] text-slate-500 italic">
+                          Seu perfil é somente leitura: você pode simular livremente nos dois
+                          sentidos, sem gravar snapshots no banco.
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Bloco 3: Comparativo Lado a Lado do Mesmo SKU (ML Clássico × ML Premium × Shopee) */}
+          {siblingListings.length > 1 && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-2.5">
+              <h3 className="text-xs font-bold text-slate-900">
+                Comparativo Lado a Lado deste SKU nos Canais ({siblingListings.length} opções)
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-700 text-[10px] font-bold uppercase">
+                      <th className="px-2.5 py-1.5 text-left">Canal / Loja</th>
+                      <th className="px-2.5 py-1.5 text-right">Preço</th>
+                      <th className="px-2.5 py-1.5 text-right">Taxa + Fixa</th>
+                      <th className="px-2.5 py-1.5 text-right">Frete</th>
+                      <th className="px-2.5 py-1.5 text-right">Rec. Líquida</th>
+                      <th className="px-2.5 py-1.5 text-right">Margem (R$ / %)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {siblingListings.map((sib) => {
+                      const isCurrent =
+                        sib.canonicalListingKey === listing.canonicalListingKey;
+                      return (
+                        <tr
+                          key={sib.canonicalListingKey}
+                          className={`border-t border-slate-200 ${
+                            isCurrent ? "bg-sky-50/70 font-semibold" : ""
+                          }`}
+                        >
+                          <td className="px-2.5 py-1.5">
+                            <span className="font-bold">
+                              {sib.platform === "mercadolivre" ? "ML" : "Shopee"}{" "}
+                              {sib.listingTypeLabel}
+                            </span>{" "}
+                            <span className="text-slate-500">({sib.storeName})</span>
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono">
+                            {formatCurrencyPtBr(sib.selectedPriceRs)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono">
+                            {formatPctPtBr(
+                              String(sib.marketplaceInputs.commissionPctPoints)
+                            )}
+                            {Number(sib.marketplaceInputs.fixedFeeRs || 0) > 0
+                              ? ` + ${formatCurrencyPtBr(
+                                  String(sib.marketplaceInputs.fixedFeeRs)
+                                )}`
+                              : ""}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono">
+                            {formatCurrencyPtBr(
+                              String(sib.marketplaceInputs.sellerShippingRs || "0")
+                            )}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono">
+                            {sib.calculation.status === "ok"
+                              ? sib.calculation.netRevenueFormatted
+                              : "—"}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono">
+                            {sib.calculation.status === "ok"
+                              ? `${sib.calculation.marginRsFormatted} (${
+                                  sib.calculation.marginPctOnNetRevenueFormatted ||
+                                  "Prejuízo"
+                                })`
+                              : "Pendente"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Bloco 4: Histórico de Simulações Salvas (Imutáveis por Versão) */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5 text-slate-600" />
+                <span>Histórico de Simulações Salvas neste Anúncio</span>
+              </h3>
+              <span className="text-[10px] text-slate-500">
+                Snapshots imutáveis por versão de perfil/fórmula
+              </span>
+            </div>
+
+            {loadingHistory ? (
+              <div className="text-xs text-slate-500 py-3 flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Carregando histórico...</span>
+              </div>
+            ) : savedHistory.length === 0 ? (
+              <p className="text-xs text-slate-500 py-2">
+                Nenhuma simulação salva ainda para este anúncio.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-700 text-[10px] font-bold uppercase">
+                      <th className="px-2.5 py-1.5 text-left">Data</th>
+                      <th className="px-2.5 py-1.5 text-left">Perfil (Snapshot)</th>
+                      <th className="px-2.5 py-1.5 text-right">Preço</th>
+                      <th className="px-2.5 py-1.5 text-right">Rec. Líquida</th>
+                      <th className="px-2.5 py-1.5 text-right">Margem</th>
+                      <th className="px-2.5 py-1.5 text-left">Notas</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {savedHistory.map((h) => (
+                      <tr key={h.id} className="border-t border-slate-200">
+                        <td className="px-2.5 py-1.5 whitespace-nowrap text-[11px] text-slate-600">
+                          {formatDateTimePtBr(h.created_at)}
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          <span className="font-semibold text-slate-800">
+                            {h.profile_version_snapshot?.name || "Perfil"}
+                          </span>{" "}
+                          <span className="text-[10px] font-mono text-slate-500">
+                            v{h.profile_version_snapshot?.versionNumber ?? 1}
+                          </span>
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-mono">
+                          {formatCurrencyPtBr(String(h.simulated_price_rs))}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-mono">
+                          {formatCurrencyPtBr(String(h.net_revenue_rs))}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-mono font-bold">
+                          {formatCurrencyPtBr(String(h.margin_rs))}{" "}
+                          {h.margin_pct_on_net_revenue !== null
+                            ? `(${formatPctPtBr(String(h.margin_pct_on_net_revenue))})`
+                            : "(Prejuízo)"}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-[11px] text-slate-600 max-w-[180px] truncate">
+                          {h.notes || "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

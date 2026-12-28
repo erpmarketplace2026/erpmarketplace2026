@@ -10,6 +10,7 @@
     "dev": "npm --workspace=@crm/web run dev",
     "build": "npm --workspace=@crm/web run build",
     "lint": "npm --workspace=@crm/web run lint",
+    "test": "node scripts/run-tests.js",
     "typecheck": "tsc --noEmit -p packages/types/tsconfig.json",
     "pack:extension": "node scripts/pack-extension.js"
   },
