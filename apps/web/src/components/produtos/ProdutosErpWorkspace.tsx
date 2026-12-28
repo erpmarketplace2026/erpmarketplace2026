@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Database,
   Eye,
+  FileSpreadsheet,
   Flag,
   History,
   Layers,
@@ -40,15 +41,14 @@ import type {
   ErpSalesConsumptionItem,
   ErpSupplier,
 } from "@/types/erp-products";
-import { PpfRollFormModal } from "./PpfRollFormModal";
-import { PpfRollLotPurchaseModal } from "./PpfRollLotPurchaseModal";
 import { ProductFormModal } from "./ProductFormModal";
+import { ProductImportModal } from "./ProductImportModal";
 import { LinkListingModal } from "./LinkListingModal";
 import { StockMovementModal } from "./StockMovementModal";
 import { ProductDetailDrawer } from "./ProductDetailDrawer";
 import { SupplierFormModal } from "./SupplierFormModal";
 
-type SubTab = "produtos" | "bobinas" | "fornecedores" | "vinculos" | "consumo";
+type SubTab = "produtos" | "fornecedores" | "vinculos" | "consumo";
 
 function formatBRL(v: number) {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -69,21 +69,17 @@ export function ProdutosErpWorkspace() {
 
   // Filtros de produtos
   const [search, setSearch] = useState("");
-  const [typeFilter, setTypeFilter] = useState<"all" | ErpProductType>("all");
+  const [typeFilter, setTypeFilter] = useState<"all" | "simple" | "kit">("all");
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
 
   // Modais e Drawers
-  const [rollModalOpen, setRollModalOpen] = useState(false);
-  const [editingRoll, setEditingRoll] = useState<ErpPpfRoll | null>(null);
-  const [lotPurchaseRoll, setLotPurchaseRoll] = useState<ErpPpfRoll | null>(null);
-  const [expandedLotsRollId, setExpandedLotsRollId] = useState<string | null>(null);
-  const [lotActionBusyId, setLotActionBusyId] = useState<string | null>(null);
-
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState<ErpSupplier | null>(null);
   const [supplierSearch, setSupplierSearch] = useState("");
 
   const [productModalOpen, setProductModalOpen] = useState(false);
-  const [productDefaultType, setProductDefaultType] = useState<ErpProductType>("ppf_piece");
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [productDefaultType, setProductDefaultType] = useState<ErpProductType>("simple");
   const [editingProduct, setEditingProduct] = useState<ErpProductWithSummary | null>(null);
 
   const [linkModalOpen, setLinkModalOpen] = useState(false);
@@ -169,21 +165,33 @@ export function ProdutosErpWorkspace() {
     }
   }, [activeTab, overview?.schemaReady, loadSalesConsumption]);
 
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of overview?.products ?? []) {
+      if (p.category && p.category.trim()) set.add(p.category.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  }, [overview?.products]);
+
   const filteredProducts = useMemo(() => {
     const list = overview?.products ?? [];
     const q = search.trim().toLowerCase();
     return list.filter((p) => {
-      if (typeFilter !== "all" && p.product_type !== typeFilter) return false;
+      if (typeFilter === "kit" && p.product_type !== "kit") return false;
+      if (typeFilter === "simple" && p.product_type === "kit") return false;
+      if (categoryFilter !== "all" && (p.category || "").trim() !== categoryFilter) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
         p.code.toLowerCase().includes(q) ||
+        (p.protheus_code || "").toLowerCase().includes(q) ||
         (p.ean || "").toLowerCase().includes(q) ||
-        (p.category || "").toLowerCase().includes(q)
+        (p.category || "").toLowerCase().includes(q) ||
+        (p.pricing_profile_name || "").toLowerCase().includes(q)
       );
     });
-  }, [overview?.products, search, typeFilter]);
+  }, [overview?.products, search, typeFilter, categoryFilter]);
 
   const filteredSuppliers = useMemo(() => {
     const list = overview?.suppliers ?? [];
@@ -220,51 +228,6 @@ export function ProdutosErpWorkspace() {
       loadOverview();
     } else {
       alert(data.error || "Erro ao excluir produto.");
-    }
-  }
-
-  async function handleDeleteRoll(roll: ErpPpfRoll) {
-    if (!confirm(`Deseja excluir a bobina "${roll.name}" (${roll.code})?`)) return;
-    const res = await fetch(`/api/erp/ppf-rolls?id=${roll.id}`, { method: "DELETE" });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      showToast("Bobina excluída com sucesso.");
-      loadOverview();
-    } else {
-      alert(data.error || "Erro ao excluir bobina.");
-    }
-  }
-
-  async function handleLotAction(lot: ErpPpfRollLot, action: "exhaust" | "activate") {
-    const confirmMsg =
-      action === "exhaust"
-        ? `Encerrar a bobina/lote "${lot.lot_code}" agora? O próximo lote da fila PEPS assumirá automaticamente o custo vigente para novas vendas (vendas antigas não serão alteradas).`
-        : `Colocar o lote "${lot.lot_code}" (${formatBRL(Number(lot.cost_per_linear_meter))}/m) em uso agora para novas vendas?`;
-    if (!confirm(confirmMsg)) return;
-
-    setLotActionBusyId(lot.id);
-    try {
-      const res = await fetch("/api/erp/ppf-roll-lots", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lot_id: lot.id, action }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Erro ao atualizar status do lote.");
-      }
-      showToast(
-        action === "exhaust"
-          ? data.promotedLot
-            ? `Lote ${lot.lot_code} encerrado! Próximo lote ${data.promotedLot.lot_code} assumiu como vigente.`
-            : `Lote ${lot.lot_code} encerrado.`
-          : `Lote ${lot.lot_code} ativado como custo vigente para novas vendas.`
-      );
-      loadOverview();
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "Erro ao executar ação no lote.");
-    } finally {
-      setLotActionBusyId(null);
     }
   }
 
@@ -355,7 +318,7 @@ export function ProdutosErpWorkspace() {
             Cadastro Produtos, Kits e Fornecedores
           </h1>
           <p className="text-xs text-slate-500">
-            Cadastro mestre ERP padrão Tiny/Bling • Produtos, Kits (BOM), Fornecedores/Fabricantes, Bobinas PPF e vínculo com Anúncios & Vendas
+            Cadastro mestre ERP • Produtos (Protheus / Manual), Custos, IPI, Perfis de Precificação, Kits (BOM), Fornecedores e vínculo com Anúncios &amp; Vendas
           </p>
         </div>
 
@@ -422,7 +385,6 @@ export function ProdutosErpWorkspace() {
             {(
               [
                 { id: "produtos", label: "Produtos & Kits", icon: Box, count: kpis?.totalProducts },
-                { id: "bobinas", label: "Bobinas PPF", icon: Layers, count: kpis?.totalRolls },
                 {
                   id: "fornecedores",
                   label: "Fornecedores",
@@ -471,6 +433,14 @@ export function ProdutosErpWorkspace() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 shadow-2xs"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+              Importar Planilha (Protheus)
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setEditingSupplier(null);
                 setSupplierModalOpen(true);
@@ -483,22 +453,11 @@ export function ProdutosErpWorkspace() {
             <button
               type="button"
               onClick={() => {
-                setEditingRoll(null);
-                setRollModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-2xs"
-            >
-              <Layers className="w-3.5 h-3.5 text-sky-600" />
-              Nova Bobina PPF
-            </button>
-            <button
-              type="button"
-              onClick={() => {
                 setEditingProduct(null);
                 setProductDefaultType("kit");
                 setProductModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-white hover:bg-slate-900 shadow-xs"
             >
               <Package className="w-3.5 h-3.5" />
               Novo Kit
@@ -507,7 +466,7 @@ export function ProdutosErpWorkspace() {
               type="button"
               onClick={() => {
                 setEditingProduct(null);
-                setProductDefaultType("ppf_piece");
+                setProductDefaultType("simple");
                 setProductModalOpen(true);
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-sky-600 text-white hover:bg-sky-700 shadow-xs"
@@ -528,20 +487,20 @@ export function ProdutosErpWorkspace() {
               {kpis?.totalProducts ?? 0}
             </p>
             <span className="text-[11px] text-slate-500">
-              {kpis?.totalPpfPieces ?? 0} PPF • {kpis?.totalKits ?? 0} Kits •{" "}
-              {kpis?.totalSimple ?? 0} Simples
+              {(kpis?.totalSimple ?? 0) + (kpis?.totalPpfPieces ?? 0)} Produtos •{" "}
+              {kpis?.totalKits ?? 0} Kits
             </span>
           </div>
 
           <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
             <span className="text-[11px] font-semibold text-sky-700 uppercase">
-              Saldo Bobinas PPF
+              Com Perfil &amp; IPI
             </span>
             <p className="text-2xl font-extrabold text-sky-700 mt-1">
-              {(kpis?.totalRemainingRollMeters ?? 0).toFixed(2).replace(".", ",")} m
+              {(overview?.products ?? []).filter((p) => Boolean(p.pricing_profile_id)).length}
             </p>
             <span className="text-[11px] text-slate-500">
-              {kpis?.totalRolls ?? 0} bobina(s) ativa(s)
+              Prontos p/ Precificação
             </span>
           </div>
 
@@ -552,14 +511,14 @@ export function ProdutosErpWorkspace() {
             <p className="text-2xl font-extrabold text-emerald-700 mt-1">
               {formatBRL(kpis?.inventoryValue ?? 0)}
             </p>
-            <span className="text-[11px] text-slate-500">Produtos + metros de bobina</span>
+            <span className="text-[11px] text-slate-500">Valor em produtos cadastrados</span>
           </div>
 
           <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
-            <span className="text-[11px] font-semibold text-indigo-700 uppercase">
+            <span className="text-[11px] font-semibold text-slate-700 uppercase">
               Anúncios Vinculados
             </span>
-            <p className="text-2xl font-extrabold text-indigo-700 mt-1">
+            <p className="text-2xl font-extrabold text-slate-900 mt-1">
               {kpis?.totalLinkedListings ?? 0}
             </p>
             <span className="text-[11px] text-slate-500">MLB / Shopee conectados</span>
@@ -571,15 +530,15 @@ export function ProdutosErpWorkspace() {
             </span>
             <p
               className={`text-2xl font-extrabold mt-1 ${
-                (kpis?.lowStockCount ?? 0) + (kpis?.lowRollCount ?? 0) > 0
+                (kpis?.lowStockCount ?? 0) > 0
                   ? "text-amber-600"
                   : "text-slate-800"
               }`}
             >
-              {(kpis?.lowStockCount ?? 0) + (kpis?.lowRollCount ?? 0)}
+              {kpis?.lowStockCount ?? 0}
             </p>
             <span className="text-[11px] text-slate-500">
-              {kpis?.lowRollCount ?? 0} bobina(s) • {kpis?.lowStockCount ?? 0} prod(s)
+              {kpis?.lowStockCount ?? 0} produto(s) abaixo do mínimo
             </span>
           </div>
         </div>
@@ -605,13 +564,26 @@ export function ProdutosErpWorkspace() {
                 />
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {availableCategories.length > 0 && (
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-700"
+                  >
+                    <option value="all">Todas Categorias</option>
+                    {availableCategories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 {(
                   [
                     { id: "all", label: "Todos" },
-                    { id: "ppf_piece", label: "Peças PPF" },
+                    { id: "simple", label: "Produtos" },
                     { id: "kit", label: "Kits" },
-                    { id: "simple", label: "Simples / Insumos" },
                   ] as const
                 ).map((f) => (
                   <button
@@ -635,7 +607,7 @@ export function ProdutosErpWorkspace() {
                 <Box className="w-10 h-10 text-slate-300 mx-auto" />
                 <p className="text-sm font-bold text-slate-700">Nenhum produto encontrado</p>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Comece cadastrando sua Bobina PPF (ex: 12m × 1,52m a R$ 220/m), depois suas Peças PPF e Kits para vincular aos anúncios.
+                  Cadastre seus produtos manualmente (com Código Protheus, Custo, IPI, Perfil de Precificação e Data Conferida) ou importe sua planilha CSV/Excel para vincular aos anúncios.
                 </p>
               </div>
             ) : (
@@ -643,11 +615,10 @@ export function ProdutosErpWorkspace() {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
-                      <th className="py-3 px-4">Produto / Código / SKU</th>
-                      <th className="py-3 px-3">Tipo</th>
-                      <th className="py-3 px-3">Medidas & Peso</th>
-                      <th className="py-3 px-3">Consumo PPF</th>
-                      <th className="py-3 px-3 text-right">Custo Real</th>
+                      <th className="py-3 px-4">Produto / Protheus / SKU</th>
+                      <th className="py-3 px-3">Tipo &amp; Categoria</th>
+                      <th className="py-3 px-3">Perfil Precificação &amp; Data</th>
+                      <th className="py-3 px-3 text-right">Custo &amp; IPI</th>
                       <th className="py-3 px-3 text-center">Estoque</th>
                       <th className="py-3 px-3 text-center">Anúncios</th>
                       <th className="py-3 px-4 text-right">Ações</th>
@@ -686,71 +657,62 @@ export function ProdutosErpWorkspace() {
                                   {p.name}
                                 </button>
                                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
+                                  {p.protheus_code && (
+                                    <span className="px-1.5 py-0.2 rounded bg-sky-50 border border-sky-200 font-mono font-bold text-sky-800">
+                                      Protheus: {p.protheus_code}
+                                    </span>
+                                  )}
                                   <span className="font-mono font-semibold text-slate-700">
-                                    {p.sku}
+                                    SKU: {p.sku}
                                   </span>
-                                  <span>• Cód: {p.code}</span>
                                   {p.ean && <span>• EAN: {p.ean}</span>}
                                 </div>
                               </div>
                             </div>
                           </td>
                           <td className="py-3 px-3">
-                            {p.product_type === "kit" ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700">
-                                KIT ({p.kit_items?.length || 0} itens)
-                              </span>
-                            ) : p.product_type === "ppf_piece" ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-700">
-                                PEÇA PPF
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
-                                SIMPLES
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3 px-3 text-slate-600">
-                            {p.width || p.height ? (
-                              <div>
-                                <span className="font-medium text-slate-800">
-                                  {p.width || 0} × {p.height || 0} {p.dimension_unit}
+                            <div className="flex flex-col items-start gap-1">
+                              {p.product_type === "kit" ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900 text-white">
+                                  KIT ({p.kit_items?.length || 0} itens)
                                 </span>
-                                <span className="block text-[10px] text-slate-400">
-                                  {p.computed_total_weight_grams}g
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
+                                  PRODUTO
                                 </span>
-                              </div>
-                            ) : (
-                              <span className="text-slate-400">
-                                {p.computed_total_weight_grams > 0
-                                  ? `${p.computed_total_weight_grams}g`
-                                  : "—"}
-                              </span>
-                            )}
+                              )}
+                              {p.category && (
+                                <span className="text-[11px] text-slate-600 font-medium">
+                                  {p.category}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-3">
-                            {p.computed_total_ppf_meters > 0 ? (
-                              <div>
-                                <span className="font-bold text-sky-700">
-                                  {p.computed_total_ppf_meters.toFixed(4).replace(".", ",")} m
-                                </span>
-                                <span className="block text-[10px] text-slate-500">
-                                  {p.computed_total_ppf_area_m2.toFixed(4).replace(".", ",")} m²
-                                </span>
-                              </div>
+                            {p.pricing_profile_name ? (
+                              <span className="inline-block px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                                {p.pricing_profile_name}
+                              </span>
                             ) : (
-                              <span className="text-slate-400">—</span>
+                              <span className="text-[11px] text-slate-400">Sem perfil</span>
+                            )}
+                            {p.pricing_cost_verified_at && (
+                              <span className="block text-[10px] text-slate-500 mt-0.5">
+                                Conferido:{" "}
+                                {new Date(p.pricing_cost_verified_at).toLocaleDateString("pt-BR")}
+                              </span>
                             )}
                           </td>
                           <td className="py-3 px-3 text-right">
-                            <span className="font-extrabold text-emerald-700">
+                            <span className="font-extrabold text-emerald-700 font-mono">
                               {formatBRL(p.computed_total_cost)}
                             </span>
-                            {p.suggested_price > 0 && (
-                              <span className="block text-[10px] text-slate-400">
-                                Sug.: {formatBRL(p.suggested_price)}
-                              </span>
-                            )}
+                            <span className="block text-[10px] text-slate-600 font-mono">
+                              IPI:{" "}
+                              {p.pricing_ipi_pct !== null && p.pricing_ipi_pct !== undefined
+                                ? `${Number(p.pricing_ipi_pct).toFixed(2).replace(".", ",")}%`
+                                : "0,00%"}
+                            </span>
                           </td>
                           <td className="py-3 px-3 text-center">
                             {p.product_type === "kit" ? (
@@ -815,307 +777,6 @@ export function ProdutosErpWorkspace() {
               </div>
             )}
           </div>
-        ) : activeTab === "bobinas" ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {(overview?.rolls ?? []).length === 0 ? (
-              <div className="col-span-full bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
-                <Layers className="w-10 h-10 text-sky-400 mx-auto" />
-                <h3 className="text-sm font-bold text-slate-800">
-                  Cadastre sua primeira Bobina de Película PPF
-                </h3>
-                <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Informe largura (ex: 152cm), comprimento (ex: 12m), custo por metro linear (ex: R$ 220,00) e margem padrão de borda/corte para calcular automaticamente o custo de cada peça e kit.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingRoll(null);
-                    setRollModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-sky-600 text-white hover:bg-sky-700"
-                >
-                  <Plus className="w-4 h-4" />
-                  Cadastrar Bobina PPF
-                </button>
-              </div>
-            ) : (
-              (overview?.rolls ?? []).map((roll) => {
-                const widthM = Math.max(0.01, Number(roll.roll_width_cm) / 100);
-                const costPerM2 = Number(roll.cost_per_linear_meter) / widthM;
-                const pctRemaining = Math.max(
-                  0,
-                  Math.min(
-                    100,
-                    (Number(roll.remaining_meters) / Math.max(0.01, Number(roll.roll_length_m))) *
-                      100
-                  )
-                );
-                const isLow = Number(roll.remaining_meters) <= Number(roll.min_alert_meters);
-
-                return (
-                  <div
-                    key={roll.id}
-                    className={`bg-white rounded-2xl border p-5 shadow-2xs flex flex-col justify-between space-y-4 ${
-                      isLow ? "border-amber-300 ring-1 ring-amber-200" : "border-slate-200"
-                    }`}
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-sky-100 text-sky-800">
-                              {roll.code}
-                            </span>
-                            <span className="text-[11px] uppercase font-semibold text-slate-500">
-                              {roll.finish}
-                              {roll.thickness_microns ? ` • ${roll.thickness_microns}µm` : ""}
-                            </span>
-                          </div>
-                          <h3 className="text-sm font-bold text-slate-900 mt-1.5">{roll.name}</h3>
-                        </div>
-                        {isLow && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 shrink-0">
-                            <AlertTriangle className="w-3 h-3" />
-                            Repor
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-3 gap-2 p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs">
-                        <div>
-                          <span className="text-[10px] text-slate-500 block">Custo / m</span>
-                          <strong className="text-emerald-700">
-                            {formatBRL(Number(roll.cost_per_linear_meter))}
-                          </strong>
-                        </div>
-                        <div>
-                          <span className="text-[10px] text-slate-500 block">Custo / m²</span>
-                          <strong className="text-slate-800">{formatBRL(costPerM2)}</strong>
-                        </div>
-                        <div>
-                          <span className="text-[10px] text-slate-500 block">Borda padrão</span>
-                          <strong className="text-slate-800">+{roll.default_waste_margin_pct}%</strong>
-                        </div>
-                      </div>
-
-                      {/* Medidor visual da bobina */}
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-slate-600">
-                            Saldo Total ({roll.roll_width_cm}cm × {roll.roll_length_m}m)
-                          </span>
-                          <span
-                            className={`font-extrabold ${
-                              isLow ? "text-amber-700" : "text-sky-700"
-                            }`}
-                          >
-                            {Number(roll.remaining_meters).toFixed(2).replace(".", ",")} m
-                          </span>
-                        </div>
-                        <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              isLow ? "bg-amber-500" : "bg-sky-600"
-                            }`}
-                            style={{ width: `${pctRemaining}%` }}
-                          />
-                        </div>
-                      </div>
-
-                      {/* Bloco PEPS: Lote Vigente em Uso + Fila de Compras */}
-                      {roll.active_lot ? (
-                        <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80 space-y-1.5 text-[11px]">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1 font-bold text-emerald-800">
-                              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                              Em Uso: {roll.active_lot.lot_code}
-                            </span>
-                            <span className="font-extrabold text-emerald-700">
-                              {Number(roll.active_lot.remaining_meters).toFixed(2).replace(".", ",")}m
-                              {" / "}
-                              {Number(roll.active_lot.initial_meters).toFixed(0)}m
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center justify-between gap-1 text-slate-600">
-                            <span>
-                              {roll.active_lot.supplier_name || "Fornecedor não informado"} •{" "}
-                              {new Date(`${roll.active_lot.purchase_date}T12:00:00`).toLocaleDateString("pt-BR")}
-                            </span>
-                            <strong className="text-slate-800">
-                              Pago: {formatBRL(Number(roll.active_lot.total_purchase_cost))}
-                            </strong>
-                          </div>
-                          {(roll.queued_lots_count ?? 0) > 0 && (
-                            <div className="pt-1 border-t border-emerald-200/70 flex items-center justify-between text-sky-800 font-semibold">
-                              <span>
-                                +{roll.queued_lots_count} bobina(s) na fila PEPS
-                              </span>
-                              <span>
-                                {(roll.total_queued_meters ?? 0).toFixed(2).replace(".", ",")} m reservados
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      ) : null}
-
-                      {/* Lista expandível do histórico de lotes/compras */}
-                      {(roll.lots?.length ?? 0) > 0 && (
-                        <div className="space-y-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedLotsRollId(
-                                expandedLotsRollId === roll.id ? null : roll.id
-                              )
-                            }
-                            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-[11px] font-semibold text-slate-700"
-                          >
-                            <span className="inline-flex items-center gap-1.5">
-                              <History className="w-3.5 h-3.5 text-slate-500" />
-                              Histórico &amp; Fila PEPS ({roll.lots?.length} lote(s))
-                            </span>
-                            <span>{expandedLotsRollId === roll.id ? "Ocultar" : "Gerenciar"}</span>
-                          </button>
-
-                          {expandedLotsRollId === roll.id && (
-                            <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-                              {(roll.lots ?? []).map((lot) => {
-                                const isBusy = lotActionBusyId === lot.id;
-                                return (
-                                  <div
-                                    key={lot.id}
-                                    className={`p-2.5 rounded-xl border text-[11px] space-y-1 ${
-                                      lot.status === "in_use"
-                                        ? "bg-emerald-50/50 border-emerald-300"
-                                        : lot.status === "queued"
-                                        ? "bg-sky-50/40 border-sky-200"
-                                        : "bg-slate-50 border-slate-200 opacity-75"
-                                    }`}
-                                  >
-                                    <div className="flex items-center justify-between gap-2">
-                                      <div className="flex items-center gap-1.5 min-w-0">
-                                        <span className="font-mono font-bold text-slate-800 truncate">
-                                          {lot.lot_code}
-                                        </span>
-                                        <span
-                                          className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase ${
-                                            lot.status === "in_use"
-                                              ? "bg-emerald-600 text-white"
-                                              : lot.status === "queued"
-                                              ? "bg-sky-600 text-white"
-                                              : "bg-slate-300 text-slate-700"
-                                          }`}
-                                        >
-                                          {lot.status === "in_use"
-                                            ? "Em uso"
-                                            : lot.status === "queued"
-                                            ? "Na fila"
-                                            : "Esgotada"}
-                                        </span>
-                                      </div>
-                                      <span className="font-bold text-emerald-700 shrink-0">
-                                        {formatBRL(Number(lot.cost_per_linear_meter))}/m
-                                      </span>
-                                    </div>
-                                    <div className="flex items-center justify-between text-[10px] text-slate-600">
-                                      <span className="truncate">
-                                        {lot.supplier_name || "Sem fornecedor"} •{" "}
-                                        {new Date(`${lot.purchase_date}T12:00:00`).toLocaleDateString("pt-BR")}
-                                      </span>
-                                      <span className="font-semibold shrink-0">
-                                        {Number(lot.remaining_meters).toFixed(2).replace(".", ",")}m /{" "}
-                                        {Number(lot.initial_meters).toFixed(0)}m (
-                                        {formatBRL(Number(lot.total_purchase_cost))})
-                                      </span>
-                                    </div>
-                                    {lot.status === "in_use" && (
-                                      <div className="pt-1 flex justify-end">
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => handleLotAction(lot, "exhaust")}
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 hover:bg-amber-200 disabled:opacity-50"
-                                        >
-                                          {isBusy ? (
-                                            <Loader2 className="w-3 h-3 animate-spin" />
-                                          ) : (
-                                            <Flag className="w-3 h-3" />
-                                          )}
-                                          Encerrar Bobina (Virar Lote)
-                                        </button>
-                                      </div>
-                                    )}
-                                    {lot.status === "queued" && (
-                                      <div className="pt-1 flex justify-end">
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => handleLotAction(lot, "activate")}
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold bg-sky-100 text-sky-900 hover:bg-sky-200 disabled:opacity-50"
-                                        >
-                                          {isBusy ? (
-                                            <Loader2 className="w-3 h-3 animate-spin" />
-                                          ) : (
-                                            <Play className="w-3 h-3" />
-                                          )}
-                                          Colocar em Uso Agora
-                                        </button>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setLotPurchaseRoll(roll)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                        >
-                          <ShoppingCart className="w-3.5 h-3.5" />
-                          Nova Compra
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setStockTarget({ type: "ppf_roll", roll })}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-50 text-sky-700 hover:bg-sky-100"
-                          title="Ajuste manual rápido de metros"
-                        >
-                          <ArrowDownUp className="w-3.5 h-3.5" />
-                          Ajustar
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingRoll(roll);
-                            setRollModalOpen(true);
-                          }}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRoll(roll)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
         ) : activeTab === "fornecedores" ? (
           <div className="space-y-4">
             <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1149,7 +810,7 @@ export function ProdutosErpWorkspace() {
                   Nenhum fornecedor ou fabricante cadastrado
                 </h3>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Cadastre seus distribuidores de películas PPF e fabricantes (com logo, Razão Social, CNPJ, endereço, telefone e e-mail financeiro) para vincular diretamente aos produtos e bobinas.
+                  Cadastre seus fornecedores e fabricantes (com logo, Razão Social, CNPJ, endereço, telefone e e-mail financeiro) para vincular diretamente aos produtos.
                 </p>
               </div>
             ) : (
@@ -1627,36 +1288,12 @@ export function ProdutosErpWorkspace() {
         }}
       />
 
-      <PpfRollFormModal
-        open={rollModalOpen}
-        roll={editingRoll}
-        suppliers={overview?.suppliers ?? []}
-        onClose={() => setRollModalOpen(false)}
-        onSaved={() => {
-          showToast("Bobina PPF salva com sucesso!");
-          loadOverview();
-        }}
-        onSupplierCreated={() => loadOverview()}
-      />
-
-      <PpfRollLotPurchaseModal
-        open={Boolean(lotPurchaseRoll)}
-        roll={lotPurchaseRoll}
-        suppliers={overview?.suppliers ?? []}
-        onClose={() => setLotPurchaseRoll(null)}
-        onSaved={() => {
-          showToast("Nova compra de bobina registrada na fila PEPS!");
-          loadOverview();
-        }}
-        onSupplierCreated={() => loadOverview()}
-      />
-
       <ProductFormModal
         open={productModalOpen}
         product={editingProduct}
         defaultType={productDefaultType}
-        rolls={overview?.rolls ?? []}
         suppliers={overview?.suppliers ?? []}
+        pricingProfiles={overview?.pricingProfiles ?? []}
         allProducts={overview?.products ?? []}
         onClose={() => setProductModalOpen(false)}
         onSaved={() => {
@@ -1664,6 +1301,15 @@ export function ProdutosErpWorkspace() {
           loadOverview();
         }}
         onSupplierCreated={() => loadOverview()}
+      />
+
+      <ProductImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onImported={() => {
+          showToast("Planilha de produtos importada com sucesso!");
+          loadOverview();
+        }}
       />
 
       <LinkListingModal

@@ -13,6 +13,7 @@ import type {
   ErpOverviewResponse,
   ErpPpfRoll,
   ErpPpfRollLot,
+  ErpPricingProfileSummary,
   ErpProduct,
   ErpProductWithSummary,
   ErpStockMovement,
@@ -24,41 +25,72 @@ export async function loadErpWorkspaceData(
 ): Promise<ErpOverviewResponse> {
   const admin = createSupabaseAdminClient();
 
-  const [rollsRes, productsRes, kitItemsRes, linksRes, movementsRes, suppliersRes, rollLotsRes] =
-    await Promise.all([
-      applyTenantFilter(
-        admin.from("erp_ppf_rolls").select("*").order("created_at", { ascending: false }),
-        ctx
-      ),
-      applyTenantFilter(
-        admin.from("erp_products").select("*").order("updated_at", { ascending: false }),
-        ctx
-      ),
-      applyTenantFilter(
-        admin.from("erp_kit_items").select("*").order("sort_order", { ascending: true }),
-        ctx
-      ),
-      applyTenantFilter(
-        admin.from("erp_listing_links").select("*").order("updated_at", { ascending: false }),
-        ctx
-      ),
-      applyTenantFilter(
-        admin
-          .from("erp_stock_movements")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(120),
-        ctx
-      ),
-      applyTenantFilter(
-        admin.from("erp_suppliers").select("*").order("trade_name", { ascending: true }),
-        ctx
-      ),
-      applyTenantFilter(
-        admin.from("erp_ppf_roll_lots").select("*").order("purchase_date", { ascending: true }),
-        ctx
-      ),
-    ]);
+  const [
+    rollsRes,
+    productsRes,
+    kitItemsRes,
+    linksRes,
+    movementsRes,
+    suppliersRes,
+    rollLotsRes,
+    pricingCostsRes,
+    protheusLinksRes,
+    pricingProfilesRes,
+  ] = await Promise.all([
+    applyTenantFilter(
+      admin.from("erp_ppf_rolls").select("*").order("created_at", { ascending: false }),
+      ctx
+    ),
+    applyTenantFilter(
+      admin.from("erp_products").select("*").order("updated_at", { ascending: false }),
+      ctx
+    ),
+    applyTenantFilter(
+      admin.from("erp_kit_items").select("*").order("sort_order", { ascending: true }),
+      ctx
+    ),
+    applyTenantFilter(
+      admin.from("erp_listing_links").select("*").order("updated_at", { ascending: false }),
+      ctx
+    ),
+    applyTenantFilter(
+      admin
+        .from("erp_stock_movements")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(120),
+      ctx
+    ),
+    applyTenantFilter(
+      admin.from("erp_suppliers").select("*").order("trade_name", { ascending: true }),
+      ctx
+    ),
+    applyTenantFilter(
+      admin.from("erp_ppf_roll_lots").select("*").order("purchase_date", { ascending: true }),
+      ctx
+    ),
+    ctx.organizationId
+      ? admin
+          .from("pricing_product_costs")
+          .select("product_id, cost_amount, ipi_pct_points, default_profile_id, cost_updated_at, ipi_updated_at")
+          .eq("organization_id", ctx.organizationId)
+      : Promise.resolve({ data: [], error: null }),
+    ctx.organizationId
+      ? admin
+          .from("pricing_code_links")
+          .select("internal_product_id, external_code")
+          .eq("organization_id", ctx.organizationId)
+          .eq("external_system", "protheus")
+          .eq("link_status", "confirmed")
+      : Promise.resolve({ data: [], error: null }),
+    ctx.organizationId
+      ? admin
+          .from("pricing_profiles")
+          .select("id, slug, name, family, is_active")
+          .eq("organization_id", ctx.organizationId)
+          .order("name", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+  ]);
 
   if (
     isMissingTableError(rollsRes.error) ||
@@ -184,15 +216,78 @@ export async function loadErpWorkspaceData(
     linkedCounts.set(link.product_id, (linkedCounts.get(link.product_id) ?? 0) + 1);
   }
 
+  const pricingProfiles: ErpPricingProfileSummary[] =
+    !isMissingTableError(pricingProfilesRes.error) && Array.isArray(pricingProfilesRes.data)
+      ? (pricingProfilesRes.data as any[]).map((pr) => ({
+          id: String(pr.id),
+          slug: String(pr.slug),
+          name: String(pr.name),
+          family: String(pr.family),
+          is_active: Boolean(pr.is_active),
+        }))
+      : [];
+  const profileNameById = new Map(pricingProfiles.map((pr) => [pr.id, pr.name]));
+
+  const pricingCostByProdId = new Map<
+    string,
+    {
+      cost_amount: number | null;
+      ipi_pct_points: number | null;
+      default_profile_id: string | null;
+      cost_updated_at: string | null;
+    }
+  >();
+  if (!isMissingTableError(pricingCostsRes.error) && Array.isArray(pricingCostsRes.data)) {
+    for (const row of pricingCostsRes.data as any[]) {
+      pricingCostByProdId.set(String(row.product_id), {
+        cost_amount:
+          row.cost_amount !== null && row.cost_amount !== undefined
+            ? Number(row.cost_amount)
+            : null,
+        ipi_pct_points:
+          row.ipi_pct_points !== null && row.ipi_pct_points !== undefined
+            ? Number(row.ipi_pct_points)
+            : null,
+        default_profile_id: row.default_profile_id ? String(row.default_profile_id) : null,
+        cost_updated_at: row.cost_updated_at
+          ? String(row.cost_updated_at)
+          : row.ipi_updated_at
+          ? String(row.ipi_updated_at)
+          : null,
+      });
+    }
+  }
+
+  const protheusCodeByProdId = new Map<string, string>();
+  if (!isMissingTableError(protheusLinksRes.error) && Array.isArray(protheusLinksRes.data)) {
+    for (const row of protheusLinksRes.data as any[]) {
+      if (row.internal_product_id && row.external_code) {
+        protheusCodeByProdId.set(
+          String(row.internal_product_id),
+          String(row.external_code).trim()
+        );
+      }
+    }
+  }
+
   const enrichedProducts = buildEnrichedErpProducts(
     rawProducts,
     rolls,
     rawKitItems,
     linkedCounts
-  ).map((p) => ({
-    ...p,
-    supplier_ref: p.supplier_id ? supplierById.get(p.supplier_id) ?? null : null,
-  }));
+  ).map((p) => {
+    const pCost = pricingCostByProdId.get(p.id);
+    const profId = pCost?.default_profile_id ?? null;
+    return {
+      ...p,
+      supplier_ref: p.supplier_id ? supplierById.get(p.supplier_id) ?? null : null,
+      protheus_code: protheusCodeByProdId.get(p.id) ?? null,
+      pricing_ipi_pct: pCost?.ipi_pct_points ?? null,
+      pricing_profile_id: profId,
+      pricing_profile_name: profId ? profileNameById.get(profId) ?? null : null,
+      pricing_cost_verified_at: pCost?.cost_updated_at ?? null,
+    };
+  });
   const productById = new Map(enrichedProducts.map((p) => [p.id, p]));
   const rollById = new Map(rolls.map((r) => [r.id, r]));
 
@@ -256,6 +351,7 @@ export async function loadErpWorkspaceData(
     products: enrichedProducts,
     links,
     movements,
+    pricingProfiles,
     kpis: {
       totalProducts: enrichedProducts.length,
       totalSimple: enrichedProducts.filter((p) => p.product_type === "simple").length,

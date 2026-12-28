@@ -51,7 +51,9 @@ export type PricingAuditActionType =
   | "code_link_rejected"
   | "code_links_bulk_imported"
   | "sku_cost_updated"
-  | "protheus_divergence_resolved";
+  | "protheus_divergence_resolved"
+  | "listing_products_linked"
+  | "listing_products_unlinked";
 
 export class PricingApiError extends Error {
   public readonly status: number;

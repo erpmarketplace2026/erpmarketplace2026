@@ -231,6 +231,110 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Sincroniza metadados fiscais de Precificação (`pricing_product_costs`) e Código Protheus (`pricing_code_links`)
+    if (ctx.organizationId) {
+      const nowIso = new Date().toISOString();
+      const verifiedIso =
+        d.cost_verified_at && d.cost_verified_at.trim() !== ""
+          ? /^\d{4}-\d{2}-\d{2}$/.test(d.cost_verified_at.trim())
+            ? `${d.cost_verified_at.trim()}T12:00:00.000Z`
+            : d.cost_verified_at.trim()
+          : nowIso;
+
+      const hasPricingMeta =
+        d.ipi_pct_points !== undefined ||
+        d.default_profile_id !== undefined ||
+        d.cost_verified_at !== undefined ||
+        Number(savedProduct.total_cost || 0) > 0;
+
+      if (hasPricingMeta) {
+        const { data: existingCost } = await admin
+          .from("pricing_product_costs")
+          .select("id, cost_amount, ipi_pct_points, default_profile_id")
+          .eq("organization_id", ctx.organizationId)
+          .eq("product_id", savedProduct.id)
+          .maybeSingle();
+
+        const nextCostAmount =
+          Number(savedProduct.total_cost || 0) > 0
+            ? Number(savedProduct.total_cost).toFixed(2)
+            : existingCost?.cost_amount !== undefined
+            ? existingCost.cost_amount
+            : null;
+        const nextIpiPct =
+          d.ipi_pct_points !== undefined && d.ipi_pct_points !== null
+            ? Number(d.ipi_pct_points).toFixed(2)
+            : existingCost?.ipi_pct_points !== undefined
+            ? existingCost.ipi_pct_points
+            : "0.00";
+        const nextProfileId =
+          d.default_profile_id !== undefined
+            ? d.default_profile_id || null
+            : existingCost?.default_profile_id ?? null;
+
+        await admin
+          .from("pricing_product_costs")
+          .upsert(
+            {
+              organization_id: ctx.organizationId,
+              product_id: savedProduct.id,
+              cost_amount: nextCostAmount,
+              cost_source: "manual",
+              cost_updated_at: verifiedIso,
+              ipi_pct_points: nextIpiPct,
+              ipi_source: "manual",
+              ipi_updated_at: verifiedIso,
+              default_profile_id: nextProfileId,
+              updated_by: ctx.userId,
+              updated_at: nowIso,
+            },
+            { onConflict: "organization_id,product_id" }
+          )
+          .then(() => undefined, () => undefined);
+      }
+
+      if (d.protheus_code !== undefined) {
+        const cleanProtheus = d.protheus_code ? d.protheus_code.trim().toUpperCase() : "";
+        if (cleanProtheus) {
+          await admin
+            .from("pricing_code_links")
+            .delete()
+            .eq("organization_id", ctx.organizationId)
+            .eq("internal_product_id", savedProduct.id)
+            .eq("external_system", "protheus")
+            .neq("external_code", cleanProtheus)
+            .then(() => undefined, () => undefined);
+
+          await admin
+            .from("pricing_code_links")
+            .upsert(
+              {
+                organization_id: ctx.organizationId,
+                internal_product_id: savedProduct.id,
+                external_system: "protheus",
+                seller_id: "",
+                external_code: cleanProtheus,
+                link_status: "confirmed",
+                match_reason: "cadastro_produto",
+                confirmed_by: ctx.userId,
+                confirmed_at: nowIso,
+                updated_at: nowIso,
+              },
+              { onConflict: "organization_id,external_system,seller_id,external_code" }
+            )
+            .then(() => undefined, () => undefined);
+        } else {
+          await admin
+            .from("pricing_code_links")
+            .delete()
+            .eq("organization_id", ctx.organizationId)
+            .eq("internal_product_id", savedProduct.id)
+            .eq("external_system", "protheus")
+            .then(() => undefined, () => undefined);
+        }
+      }
+    }
+
     return NextResponse.json({ success: true, product: savedProduct });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Erro ao salvar produto.";

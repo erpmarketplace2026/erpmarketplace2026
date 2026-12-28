@@ -9,11 +9,15 @@ import {
   Calculator,
   CheckCircle2,
   CloudDownload,
+  ExternalLink,
   History,
   Info,
   Loader2,
+  Package,
+  Plus,
   Save,
   ShieldCheck,
+  Trash2,
   X,
 } from "lucide-react";
 import type { PsychologicalRoundingMode } from "@/lib/pricing/decimal";
@@ -25,9 +29,11 @@ import type {
   ValueOrigin,
 } from "@/lib/pricing/types";
 import {
+  apiGetListingProductsCatalog,
   apiGetMlReadOnlyQuote,
   apiGetSavedSimulations,
   apiRunPricingSimulation,
+  apiSaveListingProducts,
   apiSaveSkuCost,
   computeCommissionAmountFromPct,
   computeCommissionPctFromAmount,
@@ -36,6 +42,7 @@ import {
   formatOriginLabelPtBr,
   formatPctPtBr,
   ROUNDING_MODE_LABELS_PT_BR,
+  type PricingCatalogProductOptionDto,
   type PricingPermissionsDto,
   type PricingProfileRecordDto,
 } from "@/lib/pricing/pricing-client";
@@ -102,6 +109,18 @@ export function ListingSimulationDrawer({
 
   const [savedHistory, setSavedHistory] = useState<Array<Record<string, any>>>([]);
   const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
+
+  // Vínculo de 1 ou mais produtos (Kit) diretamente no anúncio
+  const [productCatalog, setProductCatalog] = useState<PricingCatalogProductOptionDto[]>([]);
+  const [loadingCatalog, setLoadingCatalog] = useState<boolean>(false);
+  const [linkedItemsDraft, setLinkedItemsDraft] = useState<
+    Array<{ productId: string; quantity: number }>
+  >([]);
+  const [kitNameDraft, setKitNameDraft] = useState<string>("");
+  const [productSearchQuery, setProductSearchQuery] = useState<string>("");
+  const [selectedAddProductId, setSelectedAddProductId] = useState<string>("");
+  const [selectedAddQty, setSelectedAddQty] = useState<string>("1");
+  const [savingLinkedProducts, setSavingLinkedProducts] = useState<boolean>(false);
 
   const lastInitializedKeyRef = useRef<string | null>(null);
   const quoteSeqRef = useRef<number>(0);
@@ -318,6 +337,28 @@ export function ListingSimulationDrawer({
 
     loadHistory(listing.canonicalListingKey);
 
+    // Carrega catálogo de produtos ERP + vínculo atual (simples ou kit) deste anúncio
+    setLoadingCatalog(true);
+    setProductSearchQuery("");
+    setSelectedAddProductId("");
+    setSelectedAddQty("1");
+    void apiGetListingProductsCatalog({
+      platform: listing.platform,
+      externalItemId: listing.externalItemId,
+    })
+      .then((res) => {
+        setProductCatalog(res.catalog ?? []);
+        setLinkedItemsDraft(res.currentSelection?.items ?? []);
+        setKitNameDraft(
+          res.currentSelection?.kitName || `Kit — ${listing.title}`.slice(0, 120)
+        );
+      })
+      .catch(() => {
+        setProductCatalog([]);
+        setLinkedItemsDraft([]);
+      })
+      .finally(() => setLoadingCatalog(false));
+
     // Cotação automática na API oficial do Mercado Livre ao abrir o anúncio (comissão % + R$ e frete vendedor real)
     if (listing.platform === "mercadolivre") {
       void fetchAndApplyMlLiveQuote(listing, listing.selectedPriceRs, {
@@ -371,7 +412,84 @@ export function ListingSimulationDrawer({
     });
   }, [listing, allVisibleListings]);
 
+  const catalogById = useMemo(
+    () => new Map(productCatalog.map((p) => [p.id, p])),
+    [productCatalog]
+  );
+
+  const filteredCatalogOptions = useMemo(() => {
+    const q = productSearchQuery.trim().toLowerCase();
+    return productCatalog
+      .filter((p) => p.productType !== "kit")
+      .filter((p) => {
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.sku.toLowerCase().includes(q) ||
+          p.code.toLowerCase().includes(q) ||
+          (p.protheusCode || "").toLowerCase().includes(q)
+        );
+      });
+  }, [productCatalog, productSearchQuery]);
+
   if (!listing) return null;
+
+  const handleAddProductToListingDraft = () => {
+    if (!selectedAddProductId) return;
+    const qty = Math.max(1, Number(selectedAddQty.replace(",", ".")) || 1);
+    setLinkedItemsDraft((prev) => {
+      const idx = prev.findIndex((i) => i.productId === selectedAddProductId);
+      if (idx >= 0) {
+        return prev.map((it, i) =>
+          i === idx ? { ...it, quantity: it.quantity + qty } : it
+        );
+      }
+      return [...prev, { productId: selectedAddProductId, quantity: qty }];
+    });
+    setSelectedAddProductId("");
+    setSelectedAddQty("1");
+  };
+
+  const handleSaveLinkedProducts = async () => {
+    setSavingLinkedProducts(true);
+    setSimError(null);
+    setFeedbackMsg(null);
+    try {
+      const res = await apiSaveListingProducts({
+        canonicalListingKey: listing.canonicalListingKey,
+        platform: listing.platform,
+        sellerId: listing.sellerId,
+        externalItemId: listing.externalItemId,
+        listingSku: listing.sku,
+        listingTitle: listing.title,
+        listingThumbnail: listing.thumbnailUrl,
+        kitName: linkedItemsDraft.length >= 2 ? kitNameDraft.trim() || null : null,
+        profileId: selectedProfileId || null,
+        items: linkedItemsDraft,
+      });
+
+      if (res.resolvedCostRs) {
+        setCostInput(res.resolvedCostRs);
+        setCostOrigin(res.isKit ? "erp_kit_weighted" : "erp_product_computed");
+      }
+      if (res.resolvedIpiPctPoints !== null && res.resolvedIpiPctPoints !== undefined) {
+        setIpiInput(res.resolvedIpiPctPoints);
+        setIpiOrigin(res.isKit ? "erp_kit_weighted" : "erp_product_computed");
+      }
+      if (res.resolvedProfileId) {
+        setSelectedProfileId(res.resolvedProfileId);
+      }
+
+      setFeedbackMsg(res.message);
+      onSavedDataChanged();
+    } catch (err) {
+      setSimError(
+        err instanceof Error ? err.message : "Erro ao vincular produtos ao anúncio."
+      );
+    } finally {
+      setSavingLinkedProducts(false);
+    }
+  };
 
   const activeReferencePriceForCommission =
     mode === "margin_to_price" &&
@@ -787,6 +905,200 @@ export function ListingSimulationDrawer({
               </div>
             </div>
           )}
+
+          {/* Bloco 0: Produtos / Kit Vinculados a este Anúncio */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+              <div className="flex items-center gap-2">
+                <Package className="w-4 h-4 text-sky-700" />
+                <span className="text-xs font-bold text-slate-900">
+                  Produtos / Kit deste Anúncio
+                </span>
+                {linkedItemsDraft.length >= 2 && (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-bold">
+                    Kit ({linkedItemsDraft.length} produtos — salvo em Produtos)
+                  </span>
+                )}
+              </div>
+              <a
+                href="/produtos"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 hover:text-sky-900"
+              >
+                <span>Cadastrar produto</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+
+            {loadingCatalog ? (
+              <div className="text-xs text-slate-500 flex items-center gap-1.5 py-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Carregando produtos cadastrados...</span>
+              </div>
+            ) : (
+              <>
+                {permissions.canDraft && (
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={productSearchQuery}
+                      onChange={(e) => setProductSearchQuery(e.target.value)}
+                      placeholder="Filtrar por Cód. Protheus, SKU ou nome..."
+                      className="sm:w-56 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900"
+                    />
+                    <select
+                      value={selectedAddProductId}
+                      onChange={(e) => setSelectedAddProductId(e.target.value)}
+                      className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    >
+                      <option value="">
+                        {filteredCatalogOptions.length === 0
+                          ? "Nenhum produto cadastrado encontrado (cadastre em /produtos)"
+                          : "Selecione um produto para incluir neste anúncio..."}
+                      </option>
+                      {filteredCatalogOptions.map((prod) => (
+                        <option key={prod.id} value={prod.id}>
+                          {prod.protheusCode ? `[${prod.protheusCode}] ` : `[${prod.sku}] `}
+                          {prod.name} — {formatCurrencyPtBr(prod.unitCostRs)} (IPI{" "}
+                          {formatPctPtBr(prod.ipiPctPoints)})
+                          {prod.defaultProfileName ? ` • ${prod.defaultProfileName}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={selectedAddQty}
+                      onChange={(e) => setSelectedAddQty(e.target.value)}
+                      aria-label="Quantidade do produto no anúncio"
+                      className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      disabled={!selectedAddProductId}
+                      onClick={handleAddProductToListingDraft}
+                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-40 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Incluir</span>
+                    </button>
+                  </div>
+                )}
+
+                {linkedItemsDraft.length > 0 ? (
+                  <div className="space-y-2">
+                    <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 overflow-hidden">
+                      {linkedItemsDraft.map((item, idx) => {
+                        const prod = catalogById.get(item.productId);
+                        const unitNum = Number(prod?.unitCostRs || 0);
+                        return (
+                          <div
+                            key={item.productId}
+                            className="px-3 py-2 flex items-center justify-between gap-2 bg-slate-50/70 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold text-slate-900 truncate">
+                                {prod?.name || item.productId}
+                              </div>
+                              <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-2">
+                                {prod?.protheusCode && (
+                                  <span className="font-mono font-bold text-sky-800">
+                                    Protheus: {prod.protheusCode}
+                                  </span>
+                                )}
+                                <span>Unit.: {formatCurrencyPtBr(prod?.unitCostRs)}</span>
+                                <span>IPI: {formatPctPtBr(prod?.ipiPctPoints)}</span>
+                                {prod?.defaultProfileName && (
+                                  <span className="text-emerald-800 font-semibold">
+                                    {prod.defaultProfileName}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <input
+                                type="number"
+                                min="1"
+                                step="1"
+                                disabled={!permissions.canDraft}
+                                value={item.quantity}
+                                onChange={(e) => {
+                                  const q = Math.max(1, Number(e.target.value) || 1);
+                                  setLinkedItemsDraft((prev) =>
+                                    prev.map((x, i) => (i === idx ? { ...x, quantity: q } : x))
+                                  );
+                                }}
+                                className="w-14 px-1.5 py-1 rounded border border-slate-300 bg-white text-center font-mono text-xs font-bold"
+                              />
+                              <span className="font-mono font-bold text-emerald-800 w-20 text-right">
+                                {formatCurrencyPtBr((unitNum * item.quantity).toFixed(2))}
+                              </span>
+                              {permissions.canDraft && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLinkedItemsDraft((prev) =>
+                                      prev.filter((_, i) => i !== idx)
+                                    )
+                                  }
+                                  className="p-1 text-slate-400 hover:text-rose-600"
+                                  title="Remover produto do anúncio"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {linkedItemsDraft.length >= 2 && permissions.canDraft && (
+                      <div className="flex items-center gap-2">
+                        <label className="text-[11px] font-bold text-slate-700 shrink-0">
+                          Nome do Kit:
+                        </label>
+                        <input
+                          type="text"
+                          value={kitNameDraft}
+                          onChange={(e) => setKitNameDraft(e.target.value)}
+                          className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-900"
+                        />
+                      </div>
+                    )}
+
+                    {permissions.canDraft && (
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={savingLinkedProducts}
+                          onClick={handleSaveLinkedProducts}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-50"
+                        >
+                          {savingLinkedProducts ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {linkedItemsDraft.length >= 2
+                              ? "Salvar Kit e Vincular ao Anúncio"
+                              : "Vincular Produto ao Anúncio"}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    Nenhum produto vinculado a este anúncio ainda. Selecione 1 produto acima (ou inclua vários para montar um Kit) para preencher custo, IPI e perfil automaticamente.
+                  </p>
+                )}
+              </>
+            )}
+          </div>
 
           {/* Bloco 1: Modo Bidirecional + Seleção de Perfil + Alternância Promo/Cheio */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-3.5">

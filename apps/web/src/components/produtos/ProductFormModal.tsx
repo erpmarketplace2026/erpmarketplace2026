@@ -18,48 +18,69 @@ import {
 import type {
   ErpCostCategory,
   ErpDimensionUnit,
-  ErpPpfCalcMode,
   ErpPpfRoll,
+  ErpPricingProfileSummary,
   ErpProductPhoto,
   ErpProductStatus,
   ErpProductType,
   ErpProductWithSummary,
   ErpSupplier,
 } from "@/types/erp-products";
-import { calculatePpfConsumption, round2 } from "@/lib/erp/ppf-calculator";
+import { round2 } from "@/lib/erp/ppf-calculator";
 import { SupplierFormModal } from "./SupplierFormModal";
 
 interface ProductFormModalProps {
   open: boolean;
   product?: ErpProductWithSummary | null;
   defaultType?: ErpProductType;
-  rolls: ErpPpfRoll[];
+  rolls?: ErpPpfRoll[];
   suppliers?: ErpSupplier[];
+  pricingProfiles?: ErpPricingProfileSummary[];
   allProducts: ErpProductWithSummary[];
   onClose: () => void;
   onSaved: () => void;
   onSupplierCreated?: (supplier: ErpSupplier) => void;
 }
 
-type ModalTab = "geral" | "fotos" | "dimensoes_ppf" | "kit" | "estoque_preco";
+type ModalTab = "geral" | "fotos" | "dimensoes" | "kit" | "estoque_preco";
 
 function formatBRL(v: number) {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
+function toDateInputValue(iso: string | null | undefined): string {
+  if (!iso) return new Date().toISOString().slice(0, 10);
+  const match = String(iso).match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : new Date().toISOString().slice(0, 10);
+}
+
+const DEFAULT_CATEGORY_SUGGESTIONS = [
+  "Automação",
+  "Segurança Eletrônica",
+  "Controle de Acesso",
+  "Energia Solar",
+  "Centrais de Comando",
+  "Sensores & Botões",
+  "Acessórios",
+  "Geral",
+];
+
 export function ProductFormModal({
   open,
   product,
-  defaultType = "ppf_piece",
-  rolls,
+  defaultType = "simple",
   suppliers = [],
+  pricingProfiles = [],
   allProducts,
   onClose,
   onSaved,
   onSupplierCreated,
 }: ProductFormModalProps) {
   const [activeTab, setActiveTab] = useState<ModalTab>("geral");
-  const [productType, setProductType] = useState<ErpProductType>(defaultType);
+  const [productType, setProductType] = useState<ErpProductType>(
+    defaultType === "kit" ? "kit" : "simple"
+  );
+  const [protheusCode, setProtheusCode] = useState("");
   const [code, setCode] = useState("");
   const [sku, setSku] = useState("");
   const [ean, setEan] = useState("");
@@ -75,6 +96,12 @@ export function ProductFormModal({
   const [status, setStatus] = useState<ErpProductStatus>("active");
   const [costCategory, setCostCategory] = useState<ErpCostCategory>("material");
 
+  const [ipiPct, setIpiPct] = useState("0");
+  const [defaultProfileId, setDefaultProfileId] = useState("");
+  const [costVerifiedAt, setCostVerifiedAt] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+
   const [photos, setPhotos] = useState<ErpProductPhoto[]>([]);
   const [photoUrlInput, setPhotoUrlInput] = useState("");
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -85,12 +112,6 @@ export function ProductFormModal({
   const [height, setHeight] = useState("");
   const [depth, setDepth] = useState("");
   const [weightGrams, setWeightGrams] = useState("0");
-
-  const [usesPpfRoll, setUsesPpfRoll] = useState(false);
-  const [ppfRollId, setPpfRollId] = useState("");
-  const [ppfCalcMode, setPpfCalcMode] = useState<ErpPpfCalcMode>("area");
-  const [ppfWasteMarginPct, setPpfWasteMarginPct] = useState("15");
-  const [ppfPieceCount, setPpfPieceCount] = useState("1");
 
   const [manualCost, setManualCost] = useState("0");
   const [extraCost, setExtraCost] = useState("0");
@@ -109,6 +130,16 @@ export function ProductFormModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const categorySuggestions = useMemo(() => {
+    const set = new Set<string>(DEFAULT_CATEGORY_SUGGESTIONS);
+    for (const p of allProducts) {
+      if (p.category && p.category.trim()) {
+        set.add(p.category.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  }, [allProducts]);
+
   useEffect(() => {
     if (!open) return;
     setError(null);
@@ -117,7 +148,8 @@ export function ProductFormModal({
     setSelectedComponentToAdd("");
 
     if (product) {
-      setProductType(product.product_type);
+      setProductType(product.product_type === "kit" ? "kit" : "simple");
+      setProtheusCode(product.protheus_code || "");
       setCode(product.code);
       setSku(product.sku);
       setEan(product.ean || "");
@@ -131,6 +163,13 @@ export function ProductFormModal({
       setUnit(product.unit || "UN");
       setStatus(product.status);
       setCostCategory(product.cost_category || "material");
+      setIpiPct(
+        product.pricing_ipi_pct !== null && product.pricing_ipi_pct !== undefined
+          ? String(product.pricing_ipi_pct)
+          : "0"
+      );
+      setDefaultProfileId(product.pricing_profile_id || "");
+      setCostVerifiedAt(toDateInputValue(product.pricing_cost_verified_at));
       setPhotos(
         product.photos && product.photos.length > 0
           ? product.photos
@@ -143,12 +182,7 @@ export function ProductFormModal({
       setHeight(product.height !== null && product.height !== undefined ? String(product.height) : "");
       setDepth(product.depth !== null && product.depth !== undefined ? String(product.depth) : "");
       setWeightGrams(String(product.weight_grams ?? 0));
-      setUsesPpfRoll(product.uses_ppf_roll);
-      setPpfRollId(product.ppf_roll_id || rolls[0]?.id || "");
-      setPpfCalcMode(product.ppf_calc_mode || "area");
-      setPpfWasteMarginPct(String(product.ppf_waste_margin_pct ?? 15));
-      setPpfPieceCount(String(product.ppf_piece_count ?? 1));
-      setManualCost(String(product.manual_cost ?? 0));
+      setManualCost(String(product.manual_cost ?? product.computed_total_cost ?? 0));
       setExtraCost(String(product.extra_cost ?? 0));
       setSuggestedPrice(String(product.suggested_price ?? 0));
       setMinPrice(String(product.min_price ?? 0));
@@ -165,33 +199,31 @@ export function ProductFormModal({
       );
     } else {
       const rand = Math.floor(1000 + Math.random() * 9000);
-      const isPpf = defaultType === "ppf_piece";
       const isKit = defaultType === "kit";
-      setProductType(defaultType);
-      setCode(isKit ? `KIT-${rand}` : isPpf ? `PPF-${rand}` : `PRD-${rand}`);
-      setSku(isKit ? `KIT-PPF-${rand}` : isPpf ? `PPF-${rand}` : `SKU-${rand}`);
+      setProductType(isKit ? "kit" : "simple");
+      setProtheusCode("");
+      setCode(isKit ? `KIT-${rand}` : "");
+      setSku(isKit ? `KIT-${rand}` : "");
       setEan("");
       setName("");
       setDescription("");
-      setCategory(isKit ? "Kit PPF" : isPpf ? "Película PPF" : "Acessório");
+      setCategory("");
       setBrand("");
       setSupplier("");
       setSupplierId("");
       setNcm("");
       setUnit(isKit ? "KIT" : "UN");
       setStatus("active");
-      setCostCategory(isPpf || isKit ? "material" : "accessories");
+      setCostCategory("material");
+      setIpiPct("0");
+      setDefaultProfileId("");
+      setCostVerifiedAt(new Date().toISOString().slice(0, 10));
       setPhotos([]);
       setDimensionUnit("cm");
       setWidth("");
       setHeight("");
       setDepth("");
       setWeightGrams("0");
-      setUsesPpfRoll(isPpf);
-      setPpfRollId(rolls[0]?.id || "");
-      setPpfCalcMode("area");
-      setPpfWasteMarginPct(String(rolls[0]?.default_waste_margin_pct ?? 15));
-      setPpfPieceCount("1");
       setManualCost("0");
       setExtraCost("0");
       setSuggestedPrice("0");
@@ -202,37 +234,7 @@ export function ProductFormModal({
       setNotes("");
       setKitItems([]);
     }
-  }, [open, product, defaultType, rolls]);
-
-  const selectedRoll = useMemo(
-    () => rolls.find((r) => r.id === ppfRollId) ?? null,
-    [rolls, ppfRollId]
-  );
-
-  const livePpfCalc = useMemo(() => {
-    if (productType === "kit" || !usesPpfRoll || !selectedRoll) return null;
-    return calculatePpfConsumption({
-      width: Number(width) || 0,
-      height: Number(height) || 0,
-      dimensionUnit,
-      pieceCount: Math.max(1, Number(ppfPieceCount) || 1),
-      wasteMarginPct: Number(ppfWasteMarginPct) || 0,
-      calcMode: ppfCalcMode,
-      rollWidthCm: Number(selectedRoll.roll_width_cm),
-      rollLengthM: Number(selectedRoll.roll_length_m),
-      costPerLinearMeter: Number(selectedRoll.cost_per_linear_meter),
-    });
-  }, [
-    productType,
-    usesPpfRoll,
-    selectedRoll,
-    width,
-    height,
-    dimensionUnit,
-    ppfPieceCount,
-    ppfWasteMarginPct,
-    ppfCalcMode,
-  ]);
+  }, [open, product, defaultType]);
 
   const availableComponents = useMemo(
     () =>
@@ -252,31 +254,27 @@ export function ProductFormModal({
 
   const liveKitSummary = useMemo(() => {
     let cost = 0;
-    let ppfMeters = 0;
-    let ppfArea = 0;
     let weight = 0;
     for (const item of kitItems) {
       const comp = componentById.get(item.component_product_id);
       if (!comp) continue;
       cost += comp.computed_total_cost * item.quantity;
-      ppfMeters += comp.computed_total_ppf_meters * item.quantity;
-      ppfArea += comp.computed_total_ppf_area_m2 * item.quantity;
       weight += comp.computed_total_weight_grams * item.quantity;
     }
     return {
       cost: round2(cost + (Number(extraCost) || 0)),
       componentsCost: round2(cost),
-      ppfMeters,
-      ppfArea,
       weight: round2(weight),
     };
   }, [kitItems, componentById, extraCost]);
 
   const computedTotalCost = useMemo(() => {
     if (productType === "kit") return liveKitSummary.cost;
-    if (usesPpfRoll) return round2((livePpfCalc?.calculatedCost ?? 0) + (Number(extraCost) || 0));
-    return round2((Number(manualCost) || 0) + (Number(extraCost) || 0));
-  }, [productType, liveKitSummary.cost, usesPpfRoll, livePpfCalc, manualCost, extraCost]);
+    return round2(
+      (Number(String(manualCost).replace(",", ".")) || 0) +
+        (Number(String(extraCost).replace(",", ".")) || 0)
+    );
+  }, [productType, liveKitSummary.cost, manualCost, extraCost]);
 
   if (!open) return null;
 
@@ -352,14 +350,17 @@ export function ProductFormModal({
     setError(null);
 
     try {
+      const effectiveCode = (code.trim() || protheusCode.trim()).toUpperCase();
+      const effectiveSku = (sku.trim() || protheusCode.trim() || effectiveCode).toUpperCase();
+
       const res = await fetch("/api/erp/products", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: product?.id,
           product_type: productType,
-          code,
-          sku,
+          code: effectiveCode,
+          sku: effectiveSku,
           ean: ean || null,
           name,
           description: description || null,
@@ -378,20 +379,21 @@ export function ProductFormModal({
           height: height !== "" ? Number(height) : null,
           depth: depth !== "" ? Number(depth) : null,
           weight_grams: Number(weightGrams) || 0,
-          uses_ppf_roll: productType === "kit" ? false : usesPpfRoll,
-          ppf_roll_id: productType !== "kit" && usesPpfRoll && ppfRollId ? ppfRollId : null,
-          ppf_calc_mode: ppfCalcMode,
-          ppf_waste_margin_pct: Number(ppfWasteMarginPct) || 0,
-          ppf_piece_count: Math.max(1, Number(ppfPieceCount) || 1),
-          manual_cost: Number(manualCost) || 0,
-          extra_cost: Number(extraCost) || 0,
-          suggested_price: Number(suggestedPrice) || 0,
-          min_price: Number(minPrice) || 0,
+          uses_ppf_roll: false,
+          ppf_roll_id: null,
+          manual_cost: Number(String(manualCost).replace(",", ".")) || 0,
+          extra_cost: Number(String(extraCost).replace(",", ".")) || 0,
+          suggested_price: Number(String(suggestedPrice).replace(",", ".")) || 0,
+          min_price: Number(String(minPrice).replace(",", ".")) || 0,
           stock_quantity: Number(stockQuantity) || 0,
           min_stock_quantity: Number(minStockQuantity) || 0,
           storage_location: storageLocation || null,
           notes: notes || null,
           kit_items: productType === "kit" ? kitItems : undefined,
+          protheus_code: protheusCode.trim() || null,
+          ipi_pct_points: Number(String(ipiPct).replace(",", ".")) || 0,
+          default_profile_id: defaultProfileId || null,
+          cost_verified_at: costVerifiedAt || null,
         }),
       });
 
@@ -417,8 +419,6 @@ export function ProductFormModal({
             <div className="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center shadow-sm">
               {productType === "kit" ? (
                 <Package className="w-5 h-5" />
-              ) : productType === "ppf_piece" ? (
-                <Layers className="w-5 h-5" />
               ) : (
                 <Box className="w-5 h-5" />
               )}
@@ -428,21 +428,13 @@ export function ProductFormModal({
                 {product ? `Editar: ${product.name}` : "Novo Cadastro de Produto / Kit ERP"}
               </h2>
               <p className="text-xs text-slate-500">
-                Padrão Tiny/Bling • Custo consolidado atual:{" "}
+                Cadastro mestre ERP • Custo consolidado atual:{" "}
                 <strong className="text-emerald-700">{formatBRL(computedTotalCost)}</strong>
-                {productType === "kit" && liveKitSummary.ppfMeters > 0 && (
+                {Number(String(ipiPct).replace(",", ".")) > 0 && (
                   <>
-                    {" "}• Bobina PPF:{" "}
-                    <strong className="text-sky-700">
-                      {liveKitSummary.ppfMeters.toFixed(4).replace(".", ",")} m
-                    </strong>
-                  </>
-                )}
-                {productType !== "kit" && livePpfCalc && livePpfCalc.linearMeters > 0 && (
-                  <>
-                    {" "}• Bobina PPF:{" "}
-                    <strong className="text-sky-700">
-                      {livePpfCalc.linearMeters.toFixed(4).replace(".", ",")} m
+                    {" "}• IPI:{" "}
+                    <strong className="text-slate-700">
+                      {Number(String(ipiPct).replace(",", ".")).toFixed(2).replace(".", ",")}%
                     </strong>
                   </>
                 )}
@@ -462,12 +454,12 @@ export function ProductFormModal({
         <div className="px-6 pt-3 border-b border-slate-200 flex items-center gap-1 overflow-x-auto bg-white shrink-0">
           {(
             [
-              { id: "geral", label: "1. Dados Gerais" },
+              { id: "geral", label: "1. Dados Gerais & Precificação" },
               { id: "fotos", label: `2. Fotos (${photos.length})` },
               ...(productType !== "kit"
-                ? [{ id: "dimensoes_ppf", label: "3. Dimensões, Peso & PPF" }]
+                ? [{ id: "dimensoes", label: "3. Dimensões & Peso" }]
                 : [{ id: "kit", label: `3. Composição do Kit (${kitItems.length})` }]),
-              { id: "estoque_preco", label: "4. Custos, Estoque & Preço" },
+              { id: "estoque_preco", label: "4. Estoque & Preço" },
             ] as Array<{ id: ModalTab; label: string }>
           ).map((t) => (
             <button
@@ -499,23 +491,18 @@ export function ProductFormModal({
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Tipo de Cadastro
                 </label>
-                <div className="grid grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {(
                     [
                       {
-                        id: "ppf_piece",
-                        title: "Peça PPF (Bobina)",
-                        desc: "Calcula custo & metros da bobina pelas medidas",
-                      },
-                      {
                         id: "simple",
-                        title: "Produto Simples / Insumo",
-                        desc: "Espátula, borrifador, caixa, manual, etc.",
+                        title: "Produto",
+                        desc: "Produto individual com Código Protheus, categoria editável, custo, IPI e perfil de precificação",
                       },
                       {
                         id: "kit",
                         title: "Kit / Composto (BOM)",
-                        desc: "Combina peças PPF + acessórios em um kit",
+                        desc: "Combina 2 ou mais produtos cadastrados somando custo e IPI automaticamente",
                       },
                     ] as const
                   ).map((opt) => (
@@ -524,14 +511,10 @@ export function ProductFormModal({
                       type="button"
                       onClick={() => {
                         setProductType(opt.id);
-                        if (opt.id === "ppf_piece") {
-                          setUsesPpfRoll(true);
-                          setCostCategory("material");
-                        } else if (opt.id === "simple") {
-                          setUsesPpfRoll(false);
-                        } else {
-                          setUsesPpfRoll(false);
+                        if (opt.id === "kit") {
                           setUnit("KIT");
+                        } else if (unit === "KIT") {
+                          setUnit("UN");
                         }
                       }}
                       className={`p-3 rounded-xl border text-left transition-all ${
@@ -549,17 +532,36 @@ export function ProductFormModal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Código do Produto *
+                    Código Protheus
+                  </label>
+                  <input
+                    type="text"
+                    value={protheusCode}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setProtheusCode(val);
+                      if (!product) {
+                        if (!code || code === protheusCode) setCode(val);
+                        if (!sku || sku === protheusCode) setSku(val);
+                      }
+                    }}
+                    placeholder="Ex: 000138000000810"
+                    className="w-full px-3 py-2 text-sm border border-sky-300 bg-sky-50/30 rounded-lg font-mono uppercase focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Código Interno *
                   </label>
                   <input
                     type="text"
                     required
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
-                    placeholder="PPF-001"
+                    placeholder="Ex: 000138000000810"
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono uppercase focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                 </div>
@@ -570,13 +572,13 @@ export function ProductFormModal({
                     required
                     value={sku}
                     onChange={(e) => setSku(e.target.value)}
-                    placeholder="PPF-CIVIC-FAROL"
+                    placeholder="Ex: 17520"
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono uppercase focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    EAN / GTIN (Código de Barras)
+                    EAN / GTIN
                   </label>
                   <input
                     type="text"
@@ -597,9 +599,80 @@ export function ProductFormModal({
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Ex: Película PPF Farol Honda Civic G10 (Par) ou Kit PPF Completo"
+                  placeholder="Ex: CENTRAL DE COMANDO WKX90 433MHZ - REED SWITCH - 17520"
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
+              </div>
+
+              {/* Bloco de Custos, IPI, Família de Precificação e Data Conferida (espelho da planilha Protheus) */}
+              <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-emerald-950">
+                    Custo, IPI, Perfil de Precificação e Data Conferida
+                  </span>
+                  <span className="text-[10px] font-semibold text-emerald-800">
+                    Sincronizado automaticamente com a aba Precificação &amp; Margem
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Custo Unitário (R$)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      disabled={productType === "kit"}
+                      value={productType === "kit" ? liveKitSummary.cost.toFixed(2) : manualCost}
+                      onChange={(e) => setManualCost(e.target.value)}
+                      placeholder="Ex: 131,58"
+                      className="w-full px-3 py-2 text-sm font-mono font-bold border border-emerald-300 bg-white rounded-lg disabled:bg-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      IPI (%)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={ipiPct}
+                      onChange={(e) => setIpiPct(e.target.value)}
+                      placeholder="Ex: 0,00"
+                      className="w-full px-3 py-2 text-sm font-mono font-bold border border-emerald-300 bg-white rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Categoria / Perfil de Precificação
+                    </label>
+                    <select
+                      value={defaultProfileId}
+                      onChange={(e) => setDefaultProfileId(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs font-semibold border border-emerald-300 bg-white rounded-lg"
+                    >
+                      <option value="">Selecionar perfil fiscal...</option>
+                      {pricingProfiles
+                        .filter((pr) => pr.is_active || pr.id === defaultProfileId)
+                        .map((pr) => (
+                          <option key={pr.id} value={pr.id}>
+                            {pr.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Data Conferida
+                    </label>
+                    <input
+                      type="date"
+                      value={costVerifiedAt}
+                      onChange={(e) => setCostVerifiedAt(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs font-mono font-semibold border border-emerald-300 bg-white rounded-lg"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div>
@@ -607,24 +680,32 @@ export function ProductFormModal({
                   Descrição Completa
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Detalhes técnicos, modelo do veículo, aplicação, o que acompanha..."
+                  placeholder="Detalhes técnicos, aplicação, especificações ou o que acompanha..."
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Categoria</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Categoria / Tipo (Editável)
+                  </label>
                   <input
                     type="text"
+                    list="erp-custom-categories-list"
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
-                    placeholder="Película PPF"
+                    placeholder="Digite ou escolha..."
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                   />
+                  <datalist id="erp-custom-categories-list">
+                    {categorySuggestions.map((cat) => (
+                      <option key={cat} value={cat} />
+                    ))}
+                  </datalist>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Marca</label>
@@ -642,7 +723,7 @@ export function ProductFormModal({
                     type="text"
                     value={ncm}
                     onChange={(e) => setNcm(e.target.value)}
-                    placeholder="3919.90.90"
+                    placeholder="Ex: 8537.10.90"
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono"
                   />
                 </div>
@@ -666,16 +747,16 @@ export function ProductFormModal({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Categoria de Custo (Vendas)
+                    Grupo de Custo (Relatórios)
                   </label>
                   <select
                     value={costCategory}
                     onChange={(e) => setCostCategory(e.target.value as ErpCostCategory)}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                   >
-                    <option value="material">Matéria-Prima / Película PPF</option>
-                    <option value="accessories">Acessórios / Kit Aplicação</option>
-                    <option value="packaging">Embalagem / Tubo / Caixa</option>
+                    <option value="material">Mercadoria / Produto Principal</option>
+                    <option value="accessories">Acessórios / Componentes</option>
+                    <option value="packaging">Embalagem / Caixa</option>
                     <option value="printing">Impressão / Manual / Etiqueta</option>
                     <option value="logistics">Logística / Despacho</option>
                   </select>
@@ -830,8 +911,8 @@ export function ProductFormModal({
             </div>
           )}
 
-          {/* TAB 3A: DIMENSÕES, PESO & CALCULADORA PPF */}
-          {activeTab === "dimensoes_ppf" && productType !== "kit" && (
+          {/* TAB 3A: DIMENSÕES E PESO */}
+          {activeTab === "dimensoes" && productType !== "kit" && (
             <div className="space-y-5">
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 <div>
@@ -857,13 +938,13 @@ export function ProductFormModal({
                     min="0"
                     value={width}
                     onChange={(e) => setWidth(e.target.value)}
-                    placeholder="Ex: 50"
+                    placeholder="Ex: 15"
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Altura/Comp. ({dimensionUnit})
+                    Altura ({dimensionUnit})
                   </label>
                   <input
                     type="number"
@@ -871,13 +952,13 @@ export function ProductFormModal({
                     min="0"
                     value={height}
                     onChange={(e) => setHeight(e.target.value)}
-                    placeholder="Ex: 30"
+                    placeholder="Ex: 10"
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Espessura ({dimensionUnit})
+                    Comprimento ({dimensionUnit})
                   </label>
                   <input
                     type="number"
@@ -899,159 +980,10 @@ export function ProductFormModal({
                     min="0"
                     value={weightGrams}
                     onChange={(e) => setWeightGrams(e.target.value)}
-                    placeholder="Ex: 120"
+                    placeholder="Ex: 250"
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                   />
                 </div>
-              </div>
-
-              {/* Bloco Calculadora PPF */}
-              <div className="p-4 rounded-2xl border border-sky-200 bg-sky-50/40 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Calculator className="w-4 h-4 text-sky-600" />
-                    <span className="text-xs font-bold text-slate-900">
-                      Cálculo Automático de Consumo de Bobina PPF
-                    </span>
-                  </div>
-                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-sky-800 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={usesPpfRoll}
-                      onChange={(e) => setUsesPpfRoll(e.target.checked)}
-                      className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-                    />
-                    Usa Bobina PPF
-                  </label>
-                </div>
-
-                {usesPpfRoll && (
-                  <>
-                    {rolls.length === 0 ? (
-                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
-                        Nenhuma bobina PPF cadastrada ainda. Cadastre sua bobina (ex: 12m × 1,52m a R$ 220/m) na aba <strong>Bobinas PPF</strong> para habilitar o cálculo automático.
-                      </div>
-                    ) : (
-                      <>
-                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                          <div className="sm:col-span-2">
-                            <label className="block text-xs font-semibold text-slate-700 mb-1">
-                              Bobina PPF Vinculada *
-                            </label>
-                            <select
-                              value={ppfRollId}
-                              onChange={(e) => {
-                                const nextId = e.target.value;
-                                setPpfRollId(nextId);
-                                const r = rolls.find((x) => x.id === nextId);
-                                if (r) setPpfWasteMarginPct(String(r.default_waste_margin_pct));
-                              }}
-                              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
-                            >
-                              <option value="">Selecione a bobina...</option>
-                              {rolls.map((r) => (
-                                <option key={r.id} value={r.id}>
-                                  {r.code} — {r.name} ({r.roll_width_cm}cm | {formatBRL(r.cost_per_linear_meter)}/m)
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div>
-                            <label className="block text-xs font-semibold text-slate-700 mb-1">
-                              Modo de Cálculo
-                            </label>
-                            <select
-                              value={ppfCalcMode}
-                              onChange={(e) => setPpfCalcMode(e.target.value as ErpPpfCalcMode)}
-                              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
-                            >
-                              <option value="area">Área proporcional (m²)</option>
-                              <option value="linear">Corte linear fixo (larg. total)</option>
-                            </select>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                                Borda (%)
-                              </label>
-                              <input
-                                type="number"
-                                step="0.5"
-                                min="0"
-                                value={ppfWasteMarginPct}
-                                onChange={(e) => setPpfWasteMarginPct(e.target.value)}
-                                className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg bg-white"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                                Qtd Peças
-                              </label>
-                              <input
-                                type="number"
-                                min="1"
-                                value={ppfPieceCount}
-                                onChange={(e) => setPpfPieceCount(e.target.value)}
-                                className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg bg-white"
-                              />
-                            </div>
-                          </div>
-                        </div>
-
-                        {livePpfCalc && (
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-                            <div className="p-3 rounded-xl bg-white border border-sky-100">
-                              <span className="text-[10px] font-bold uppercase text-slate-500">
-                                Área c/ Borda (+{ppfWasteMarginPct}%)
-                              </span>
-                              <p className="text-sm font-extrabold text-slate-900">
-                                {livePpfCalc.grossAreaM2.toFixed(4).replace(".", ",")} m²
-                              </p>
-                              <span className="text-[10px] text-slate-400">
-                                Líquida: {livePpfCalc.netAreaM2.toFixed(4).replace(".", ",")} m²
-                              </span>
-                            </div>
-                            <div className="p-3 rounded-xl bg-white border border-sky-100">
-                              <span className="text-[10px] font-bold uppercase text-sky-700">
-                                Consumo da Bobina
-                              </span>
-                              <p className="text-sm font-extrabold text-sky-800">
-                                {livePpfCalc.linearMeters.toFixed(4).replace(".", ",")} m
-                              </p>
-                              <span className="text-[10px] text-slate-500">
-                                {(livePpfCalc.linearMeters * 100).toFixed(1).replace(".", ",")} cm lineares
-                              </span>
-                            </div>
-                            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
-                              <span className="text-[10px] font-bold uppercase text-emerald-700">
-                                Custo da Película PPF
-                              </span>
-                              <p className="text-sm font-extrabold text-emerald-800">
-                                {formatBRL(livePpfCalc.calculatedCost)}
-                              </p>
-                              <span className="text-[10px] text-emerald-700">
-                                {formatBRL(livePpfCalc.costPerM2)}/m²
-                              </span>
-                            </div>
-                            <div className="p-3 rounded-xl bg-white border border-sky-100">
-                              <span className="text-[10px] font-bold uppercase text-slate-500">
-                                Rendimento / Bobina
-                              </span>
-                              <p className="text-sm font-extrabold text-slate-900">
-                                {livePpfCalc.piecesPerFullRoll} un
-                              </p>
-                              <span className="text-[10px] text-slate-400">
-                                Bobina de {selectedRoll?.roll_length_m}m
-                              </span>
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </>
-                )}
               </div>
             </div>
           )}
@@ -1059,9 +991,9 @@ export function ProductFormModal({
           {/* TAB 3B: COMPOSIÇÃO DO KIT (BOM) */}
           {activeTab === "kit" && productType === "kit" && (
             <div className="space-y-4">
-              <div className="grid grid-cols-3 gap-3 p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200">
+              <div className="grid grid-cols-3 gap-3 p-3.5 rounded-xl bg-sky-50/70 border border-sky-200">
                 <div>
-                  <span className="text-[10px] font-bold uppercase text-indigo-700">
+                  <span className="text-[10px] font-bold uppercase text-sky-800">
                     Custo Total do Kit
                   </span>
                   <p className="text-base font-extrabold text-emerald-700">
@@ -1069,18 +1001,15 @@ export function ProductFormModal({
                   </p>
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold uppercase text-indigo-700">
-                    Consumo Total PPF
+                  <span className="text-[10px] font-bold uppercase text-sky-800">
+                    Componentes no Kit
                   </span>
-                  <p className="text-base font-extrabold text-sky-800">
-                    {liveKitSummary.ppfMeters.toFixed(4).replace(".", ",")} m
+                  <p className="text-base font-extrabold text-slate-900">
+                    {kitItems.length} item(ns)
                   </p>
-                  <span className="text-[10px] text-slate-500">
-                    {liveKitSummary.ppfArea.toFixed(4).replace(".", ",")} m²
-                  </span>
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold uppercase text-indigo-700">
+                  <span className="text-[10px] font-bold uppercase text-sky-800">
                     Peso Total Estimado
                   </span>
                   <p className="text-base font-extrabold text-slate-900">
@@ -1095,15 +1024,11 @@ export function ProductFormModal({
                   onChange={(e) => setSelectedComponentToAdd(e.target.value)}
                   className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
                 >
-                  <option value="">Selecione uma Peça PPF ou Acessório para adicionar ao kit...</option>
+                  <option value="">Selecione um produto cadastrado para adicionar ao kit...</option>
                   {availableComponents.map((p) => (
                     <option key={p.id} value={p.id}>
-                      [{p.product_type === "ppf_piece" ? "PPF" : "SIMPLES"}] {p.sku} — {p.name} (
-                      {formatBRL(p.computed_total_cost)}
-                      {p.computed_total_ppf_meters > 0
-                        ? ` | ${p.computed_total_ppf_meters.toFixed(3)}m`
-                        : ""}
-                      )
+                      {p.protheus_code ? `[${p.protheus_code}] ` : `[${p.sku}] `}
+                      {p.name} ({formatBRL(p.computed_total_cost)})
                     </option>
                   ))}
                 </select>
@@ -1111,7 +1036,7 @@ export function ProductFormModal({
                   type="button"
                   onClick={handleAddKitComponent}
                   disabled={!selectedComponentToAdd}
-                  className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-40"
+                  className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-sky-700 disabled:opacity-40"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Adicionar Item
@@ -1131,13 +1056,16 @@ export function ProductFormModal({
                         <div className="min-w-0 flex-1">
                           <p className="font-semibold text-slate-800 truncate">{comp.name}</p>
                           <p className="text-[11px] text-slate-500">
-                            SKU: <span className="font-mono">{comp.sku}</span> • Unitário:{" "}
-                            {formatBRL(comp.computed_total_cost)}
-                            {comp.computed_total_ppf_meters > 0 && (
-                              <span className="text-sky-700 font-medium">
-                                {" "}• {(comp.computed_total_ppf_meters * item.quantity).toFixed(4).replace(".", ",")} m PPF
-                              </span>
+                            {comp.protheus_code ? (
+                              <>
+                                Protheus: <span className="font-mono">{comp.protheus_code}</span> •{" "}
+                              </>
+                            ) : (
+                              <>
+                                SKU: <span className="font-mono">{comp.sku}</span> •{" "}
+                              </>
                             )}
+                            Unitário: {formatBRL(comp.computed_total_cost)}
                           </p>
                         </div>
                         <div className="flex items-center gap-3 shrink-0">
@@ -1145,11 +1073,11 @@ export function ProductFormModal({
                             <span className="text-[11px] text-slate-500">Qtd:</span>
                             <input
                               type="number"
-                              step="0.5"
-                              min="0.1"
+                              step="1"
+                              min="1"
                               value={item.quantity}
                               onChange={(e) => {
-                                const q = Math.max(0.1, Number(e.target.value) || 1);
+                                const q = Math.max(1, Number(e.target.value) || 1);
                                 setKitItems((prev) =>
                                   prev.map((x, i) => (i === idx ? { ...x, quantity: q } : x))
                                 );
@@ -1176,43 +1104,41 @@ export function ProductFormModal({
                 </div>
               ) : (
                 <div className="text-center py-8 border border-dashed border-slate-200 rounded-xl text-xs text-slate-400">
-                  Adicione peças PPF e acessórios (espátula, borrifador, caixa, manual...) para montar a composição deste kit.
+                  Adicione 2 ou mais produtos cadastrados para montar a composição deste kit.
                 </div>
               )}
             </div>
           )}
 
-          {/* TAB 4: CUSTOS, ESTOQUE E PREÇO */}
+          {/* TAB 4: ESTOQUE E PREÇO */}
           {activeTab === "estoque_preco" && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {!usesPpfRoll && productType !== "kit" && (
+                {productType !== "kit" && (
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Custo Unitário Manual (R$)
+                      Custo Unitário (R$)
                     </label>
                     <input
-                      type="number"
-                      step="0.01"
-                      min="0"
+                      type="text"
+                      inputMode="decimal"
                       value={manualCost}
                       onChange={(e) => setManualCost(e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-semibold"
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-semibold font-mono"
                     />
                   </div>
                 )}
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Custo Adicional (Corte / Acabamento) (R$)
+                    Custo Adicional / Embalagem (R$)
                   </label>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
                     value={extraCost}
                     onChange={(e) => setExtraCost(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono"
                   />
                 </div>
 
@@ -1291,7 +1217,7 @@ export function ProductFormModal({
                     type="text"
                     value={storageLocation}
                     onChange={(e) => setStorageLocation(e.target.value)}
-                    placeholder="Ex: Prateleira A2, Gaveta PPF-03"
+                    placeholder="Ex: Prateleira A2, Galpão 1"
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                   />
                 </div>
@@ -1303,7 +1229,7 @@ export function ProductFormModal({
                     type="text"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Notas de produção, plotter, embalagem..."
+                    placeholder="Notas internas, fabricante, observações de embalagem..."
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                   />
                 </div>

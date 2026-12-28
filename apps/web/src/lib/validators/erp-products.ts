@@ -73,6 +73,10 @@ export const upsertErpProductSchema = z.object({
   storage_location: z.string().trim().max(120).nullable().optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
   kit_items: z.array(kitItemInputSchema).optional(),
+  protheus_code: z.string().trim().max(80).nullable().optional(),
+  ipi_pct_points: z.coerce.number().min(0).max(100).nullable().optional(),
+  default_profile_id: z.string().uuid().nullable().optional(),
+  cost_verified_at: z.string().trim().max(40).nullable().optional(),
 });
 
 export const upsertListingLinkSchema = z.object({

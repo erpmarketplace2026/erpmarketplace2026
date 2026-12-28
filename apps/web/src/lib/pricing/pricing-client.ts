@@ -487,6 +487,71 @@ export async function apiSaveSkuCost(payload: Record<string, unknown>): Promise<
   return parseApiJson(res);
 }
 
+export interface PricingCatalogProductOptionDto {
+  id: string;
+  code: string;
+  sku: string;
+  protheusCode: string | null;
+  name: string;
+  category: string | null;
+  productType: "simple" | "ppf_piece" | "kit";
+  unitCostRs: string;
+  ipiPctPoints: string;
+  defaultProfileId: string | null;
+  defaultProfileName: string | null;
+  costVerifiedAt: string | null;
+  kitComponents: Array<{ productId: string; quantity: number }>;
+}
+
+export async function apiGetListingProductsCatalog(params: {
+  platform: "mercadolivre" | "shopee";
+  externalItemId: string;
+}): Promise<{
+  catalog: PricingCatalogProductOptionDto[];
+  currentSelection: {
+    isKit: boolean;
+    linkedProductId: string | null;
+    kitName: string | null;
+    items: Array<{ productId: string; quantity: number }>;
+  };
+}> {
+  const sp = new URLSearchParams({
+    platform: params.platform,
+    externalItemId: params.externalItemId,
+  });
+  const res = await fetch(`/api/pricing/listing-products?${sp.toString()}`, {
+    cache: "no-store",
+  });
+  return parseApiJson(res);
+}
+
+export async function apiSaveListingProducts(payload: {
+  canonicalListingKey: string;
+  platform: "mercadolivre" | "shopee";
+  sellerId: string;
+  externalItemId: string;
+  listingSku?: string | null;
+  listingTitle?: string | null;
+  listingThumbnail?: string | null;
+  kitName?: string | null;
+  profileId?: string | null;
+  items: Array<{ productId: string; quantity: number }>;
+}): Promise<{
+  message: string;
+  internalProductId: string | null;
+  isKit: boolean;
+  resolvedCostRs: string | null;
+  resolvedIpiPctPoints: string | null;
+  resolvedProfileId: string | null;
+}> {
+  const res = await fetch("/api/pricing/listing-products", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseApiJson(res);
+}
+
 export async function apiListProfiles(): Promise<{
   profiles: PricingProfileRecordDto[];
 }> {

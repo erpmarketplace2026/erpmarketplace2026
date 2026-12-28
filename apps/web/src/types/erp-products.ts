@@ -232,6 +232,14 @@ export interface ErpCostBreakdownByCategory {
   total_cost: number;
 }
 
+export interface ErpPricingProfileSummary {
+  id: string;
+  slug: string;
+  name: string;
+  family: string;
+  is_active: boolean;
+}
+
 export interface ErpProductWithSummary extends ErpProduct {
   ppf_roll?: ErpPpfRoll | null;
   kit_items?: ErpKitItem[];
@@ -242,6 +250,11 @@ export interface ErpProductWithSummary extends ErpProduct {
   computed_cost_breakdown: ErpCostBreakdownByCategory;
   roll_consumptions: ErpRollConsumptionSummary[];
   linked_listings_count?: number;
+  protheus_code?: string | null;
+  pricing_ipi_pct?: number | null;
+  pricing_profile_id?: string | null;
+  pricing_profile_name?: string | null;
+  pricing_cost_verified_at?: string | null;
 }
 
 export interface ErpListingLink {
@@ -316,6 +329,7 @@ export interface ErpOverviewResponse {
   products: ErpProductWithSummary[];
   links: ErpListingLink[];
   movements: ErpStockMovement[];
+  pricingProfiles?: ErpPricingProfileSummary[];
   kpis: {
     totalProducts: number;
     totalSimple: number;
