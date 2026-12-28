@@ -746,39 +746,26 @@ export function ListingSimulationDrawer({
     setFeedbackMsg(null);
     setSavingCost(true);
     try {
-      if (listing.internalProductId) {
-        await apiSaveSkuCost({
-          target: "product",
-          productId: listing.internalProductId,
-          costRs: costInput,
-          ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
-          defaultProfileId: selectedProfileId || null,
-        });
-        setCostOrigin("manual");
-        setIpiOrigin("manual");
-        setFeedbackMsg(
-          `Custo e IPI manuais salvos no cadastro do produto ERP (${listing.internalProductSku || "SKU"}).`
-        );
-      } else {
-        await apiSaveSkuCost({
-          target: "listing_override",
-          canonicalListingKey: listing.canonicalListingKey,
-          platform: listing.platform,
-          sellerId: listing.sellerId,
-          externalItemId: listing.externalItemId,
-          externalVariationId: listing.externalVariationId,
-          costRs: costInput,
-          ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
-          defaultProfileId: selectedProfileId || null,
-          manualRebateRs: rebateInput || "0",
-          preferredPriceMode: priceMode,
-        });
-        setCostOrigin("manual");
-        setIpiOrigin("manual");
-        setFeedbackMsg(
-          "Custo, IPI e perfil salvos localmente neste anúncio (enquanto não houver vínculo com produto interno ERP)."
-        );
-      }
+      // Salva sempre no override local do anúncio para nunca sobrescrever por engano
+      // o custo unitário mestre do produto ERP (ex.: quando o anúncio vende kit/2 peças).
+      await apiSaveSkuCost({
+        target: "listing_override",
+        canonicalListingKey: listing.canonicalListingKey,
+        platform: listing.platform,
+        sellerId: listing.sellerId,
+        externalItemId: listing.externalItemId,
+        externalVariationId: listing.externalVariationId,
+        costRs: costInput,
+        ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
+        defaultProfileId: selectedProfileId || null,
+        manualRebateRs: rebateInput || "0",
+        preferredPriceMode: priceMode,
+      });
+      setCostOrigin("manual");
+      setIpiOrigin("manual");
+      setFeedbackMsg(
+        "Custo, IPI e perfil salvos apenas para este anúncio (o custo unitário mestre em /produtos permanece preservado)."
+      );
       onSavedDataChanged();
     } catch (err) {
       setSimError(
@@ -1563,11 +1550,7 @@ export function ListingSimulationDrawer({
                     ) : (
                       <Save className="w-3.5 h-3.5" />
                     )}
-                    <span>
-                      {listing.internalProductId
-                        ? "Salvar Custo/IPI no Cadastro do SKU"
-                        : "Salvar Custo/IPI neste Anúncio"}
-                    </span>
+                    <span>Salvar Custo/IPI neste Anúncio</span>
                   </button>
                 )}
               </div>
