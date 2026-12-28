@@ -237,9 +237,10 @@ export async function POST(request: NextRequest) {
 
       await recordPricingAuditLog(db, {
         tenant,
-        actionType: "listing_products_unlinked",
+        actionType: "code_link_rejected",
         entityType: "erp_listing_links",
         entityId: parsed.canonicalListingKey,
+        metadata: { source: "listing_products_drawer", unlinked: true },
       });
 
       return NextResponse.json({
@@ -604,7 +605,7 @@ export async function POST(request: NextRequest) {
 
     await recordPricingAuditLog(db, {
       tenant,
-      actionType: "listing_products_linked",
+      actionType: "code_link_confirmed",
       entityType: "erp_listing_links",
       entityId: parsed.canonicalListingKey,
       afterState: {
@@ -615,6 +616,7 @@ export async function POST(request: NextRequest) {
         resolvedIpiPctPoints,
         resolvedProfileId,
       },
+      metadata: { source: "listing_products_drawer", isKit },
     });
 
     return NextResponse.json({
