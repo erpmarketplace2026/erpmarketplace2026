@@ -418,35 +418,79 @@ export function ListingSimulationDrawer({
   );
 
   const filteredCatalogOptions = useMemo(() => {
-    const q = productSearchQuery.trim().toLowerCase();
+    const rawQ = productSearchQuery.trim();
+    const q = rawQ
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+    const qNoZeros = q.replace(/^0+/, "");
+
+    const matchField = (val?: string | null) => {
+      if (!val) return false;
+      const norm = val
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+      if (norm.includes(q)) return true;
+      if (qNoZeros.length >= 3 && norm.replace(/^0+/, "").includes(qNoZeros)) return true;
+      return false;
+    };
+
     return productCatalog
       .filter((p) => p.productType !== "kit")
       .filter((p) => {
         if (!q) return true;
         return (
-          p.name.toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q) ||
-          p.code.toLowerCase().includes(q) ||
-          (p.protheusCode || "").toLowerCase().includes(q)
+          matchField(p.protheusCode) ||
+          matchField(p.code) ||
+          matchField(p.sku) ||
+          matchField(p.name) ||
+          matchField(p.category)
         );
       });
   }, [productCatalog, productSearchQuery]);
 
+  // Auto-seleciona o produto quando a busca encontra correspondência exata ou resultado único
+  useEffect(() => {
+    const q = productSearchQuery.trim().toLowerCase();
+    if (!q) return;
+    if (filteredCatalogOptions.length === 1) {
+      setSelectedAddProductId(filteredCatalogOptions[0].id);
+      return;
+    }
+    const exact = filteredCatalogOptions.find(
+      (p) =>
+        (p.protheusCode || "").toLowerCase() === q ||
+        p.code.toLowerCase() === q ||
+        p.sku.toLowerCase() === q
+    );
+    if (exact) {
+      setSelectedAddProductId(exact.id);
+    } else if (
+      selectedAddProductId &&
+      !filteredCatalogOptions.some((p) => p.id === selectedAddProductId)
+    ) {
+      setSelectedAddProductId("");
+    }
+  }, [productSearchQuery, filteredCatalogOptions, selectedAddProductId]);
+
   if (!listing) return null;
 
-  const handleAddProductToListingDraft = () => {
-    if (!selectedAddProductId) return;
+  const handleAddProductToListingDraft = (explicitProductId?: string) => {
+    const targetId = explicitProductId ?? selectedAddProductId;
+    if (!targetId) return;
     const qty = Math.max(1, Number(selectedAddQty.replace(",", ".")) || 1);
     setLinkedItemsDraft((prev) => {
-      const idx = prev.findIndex((i) => i.productId === selectedAddProductId);
+      const idx = prev.findIndex((i) => i.productId === targetId);
       if (idx >= 0) {
         return prev.map((it, i) =>
           i === idx ? { ...it, quantity: it.quantity + qty } : it
         );
       }
-      return [...prev, { productId: selectedAddProductId, quantity: qty }];
+      return [...prev, { productId: targetId, quantity: qty }];
     });
     setSelectedAddProductId("");
+    setProductSearchQuery("");
     setSelectedAddQty("1");
   };
 
@@ -939,51 +983,99 @@ export function ListingSimulationDrawer({
             ) : (
               <>
                 {permissions.canDraft && (
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      value={productSearchQuery}
-                      onChange={(e) => setProductSearchQuery(e.target.value)}
-                      placeholder="Filtrar por Cód. Protheus, SKU ou nome..."
-                      className="sm:w-56 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900"
-                    />
-                    <select
-                      value={selectedAddProductId}
-                      onChange={(e) => setSelectedAddProductId(e.target.value)}
-                      className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
-                    >
-                      <option value="">
-                        {filteredCatalogOptions.length === 0
-                          ? "Nenhum produto cadastrado encontrado (cadastre em /produtos)"
-                          : "Selecione um produto para incluir neste anúncio..."}
-                      </option>
-                      {filteredCatalogOptions.map((prod) => (
-                        <option key={prod.id} value={prod.id}>
-                          {prod.protheusCode ? `[${prod.protheusCode}] ` : `[${prod.sku}] `}
-                          {prod.name} — {formatCurrencyPtBr(prod.unitCostRs)} (IPI{" "}
-                          {formatPctPtBr(prod.ipiPctPoints)})
-                          {prod.defaultProfileName ? ` • ${prod.defaultProfileName}` : ""}
+                  <div className="space-y-2">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={productSearchQuery}
+                        onChange={(e) => setProductSearchQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && selectedAddProductId) {
+                            e.preventDefault();
+                            handleAddProductToListingDraft(selectedAddProductId);
+                          }
+                        }}
+                        placeholder="Digite Cód. Protheus, SKU ou nome..."
+                        className="sm:w-64 rounded-lg border border-sky-300 bg-sky-50/40 px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                      />
+                      <select
+                        value={selectedAddProductId}
+                        onChange={(e) => setSelectedAddProductId(e.target.value)}
+                        className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      >
+                        <option value="">
+                          {filteredCatalogOptions.length === 0
+                            ? "Nenhum produto encontrado para essa busca"
+                            : `Selecione um produto (${filteredCatalogOptions.length} disponível)...`}
                         </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={selectedAddQty}
-                      onChange={(e) => setSelectedAddQty(e.target.value)}
-                      aria-label="Quantidade do produto no anúncio"
-                      className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
-                    />
-                    <button
-                      type="button"
-                      disabled={!selectedAddProductId}
-                      onClick={handleAddProductToListingDraft}
-                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-40 shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Incluir</span>
-                    </button>
+                        {filteredCatalogOptions.map((prod) => (
+                          <option key={prod.id} value={prod.id}>
+                            {prod.protheusCode ? `[${prod.protheusCode}] ` : `[${prod.sku}] `}
+                            {prod.name} — {formatCurrencyPtBr(prod.unitCostRs)} (IPI{" "}
+                            {formatPctPtBr(prod.ipiPctPoints)})
+                            {prod.defaultProfileName ? ` • ${prod.defaultProfileName}` : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={selectedAddQty}
+                        onChange={(e) => setSelectedAddQty(e.target.value)}
+                        aria-label="Quantidade do produto no anúncio"
+                        className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={!selectedAddProductId}
+                        onClick={() => handleAddProductToListingDraft()}
+                        className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-40 shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Incluir</span>
+                      </button>
+                    </div>
+
+                    {/* Resultados instantâneos ao digitar código/nome para seleção em 1 clique */}
+                    {productSearchQuery.trim() !== "" && (
+                      <div className="border border-sky-200 rounded-lg bg-sky-50/40 divide-y divide-sky-100 max-h-44 overflow-y-auto">
+                        {filteredCatalogOptions.length === 0 ? (
+                          <div className="px-3 py-2 text-[11px] text-slate-600">
+                            Nenhum produto encontrado com &ldquo;{productSearchQuery.trim()}&rdquo;.
+                            Verifique o código ou cadastre em <strong>/produtos</strong>.
+                          </div>
+                        ) : (
+                          filteredCatalogOptions.slice(0, 8).map((prod) => (
+                            <div
+                              key={prod.id}
+                              className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs hover:bg-sky-100/60"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <span className="font-mono font-bold text-sky-900 mr-1.5">
+                                  {prod.protheusCode || prod.sku}
+                                </span>
+                                <span className="font-semibold text-slate-800 truncate">
+                                  {prod.name}
+                                </span>
+                                <span className="text-[10px] text-slate-600 ml-2">
+                                  {formatCurrencyPtBr(prod.unitCostRs)} • IPI{" "}
+                                  {formatPctPtBr(prod.ipiPctPoints)}
+                                  {prod.defaultProfileName ? ` • ${prod.defaultProfileName}` : ""}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleAddProductToListingDraft(prod.id)}
+                                className="px-2.5 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white text-[10px] font-bold shrink-0"
+                              >
+                                + Incluir
+                              </button>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
