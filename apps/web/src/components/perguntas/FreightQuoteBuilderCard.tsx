@@ -639,7 +639,150 @@ export function FreightQuoteBuilderCard({
         </button>
       </div>
 
-      {/* Linha 0: Vínculo / Busca do Produto ERP por Código ou Modelo (para puxar peso e medidas em metros) */}
+      {/* Linha 1: Transportadora, CEP, Qtd, Produto na Resposta, Unitário e VALOR DA NF (Unit. × Qtd) */}
+      <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
+        <div className="col-span-2 sm:col-span-2">
+          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+            Transportadora
+          </label>
+          <select
+            value={carrierName}
+            onChange={(e) => setCarrierName(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-slate-900"
+          >
+            {CARRIER_PRESETS.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="col-span-1 sm:col-span-2">
+          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+            CEP Destino
+          </label>
+          <div className="relative">
+            <input
+              type="text"
+              value={cepInput}
+              onChange={(e) => {
+                const digits = e.target.value.replace(/\D/g, "").slice(0, 8);
+                setCepInput(digits.length === 8 ? formatCep(digits) : e.target.value);
+                if (digits.length === 8) {
+                  void lookupCep(digits);
+                } else {
+                  setAddress(null);
+                  setCepError(null);
+                }
+              }}
+              placeholder="75115-660"
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900"
+            />
+            {lookingUpCep && (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 absolute right-2 top-2" />
+            )}
+          </div>
+          {cepError && (
+            <span className="block text-[9px] text-rose-600 mt-0.5">{cepError}</span>
+          )}
+        </div>
+
+        <div className="col-span-1 sm:col-span-2">
+          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+            Qtd ({quantityParts.unitLabel})
+          </label>
+          <input
+            type="number"
+            min={1}
+            max={999}
+            value={quantityInput}
+            onChange={(e) => setQuantityInput(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
+          />
+        </div>
+
+        <div className="col-span-2 sm:col-span-2">
+          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+            Produto / Potência
+          </label>
+          <input
+            type="text"
+            value={productLabel}
+            onChange={(e) => setProductLabel(e.target.value)}
+            placeholder="Ex: 600W"
+            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+          />
+        </div>
+
+        <div className="col-span-1 sm:col-span-2">
+          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+            Preço Unit. (R$)
+          </label>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={unitPriceInput}
+            onChange={(e) => setUnitPriceInput(e.target.value)}
+            placeholder="856,99"
+            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono text-slate-900"
+          />
+        </div>
+
+        <div className="col-span-1 sm:col-span-2">
+          <div className="flex items-center justify-between mb-0.5">
+            <label
+              className="text-[10px] font-bold text-sky-900 whitespace-nowrap"
+              title="Valor da NF na Cotação 1 (Unitário × Qtd). Digite aqui se quiser sobrescrever manualmente para Kits."
+            >
+              VALOR DA NF* (Cot.1)
+            </label>
+            <div className="flex items-center gap-1">
+              {volumeMetrics.isInvoiceOverridden && (
+                <button
+                  type="button"
+                  onClick={() => setInvoiceOverrideInput("")}
+                  title="Voltar para cálculo automático (Preço Unit. × Qtd)"
+                  className="text-amber-700 hover:text-amber-950"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                </button>
+              )}
+              {volumeMetrics.effectiveInvoiceValueRs > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyQuickField(
+                      "Valor da NF (Cot. 1)",
+                      formatCurrencyValuePtBr(volumeMetrics.effectiveInvoiceValueRs)
+                    )
+                  }
+                  title="Copiar Valor da NF (Cot. 1) para Etapa 4 da Translovato"
+                  className="text-sky-700 hover:text-sky-950"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </div>
+          </div>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={
+              invoiceOverrideInput !== ""
+                ? invoiceOverrideInput
+                : volumeMetrics.calculatedInvoiceValueRs > 0
+                ? formatCurrencyValuePtBr(volumeMetrics.calculatedInvoiceValueRs)
+                : ""
+            }
+            onChange={(e) => setInvoiceOverrideInput(e.target.value)}
+            placeholder="856,99"
+            className="w-full rounded-lg border border-sky-400 bg-white px-2 py-1.5 text-xs font-mono font-extrabold text-sky-950"
+          />
+        </div>
+      </div>
+
+      {/* Bloco de Peso e Dimensões: Vínculo / Busca do Produto ERP + Etapas 1, 2 e 4 Translovato */}
       <div className="bg-white/90 border border-sky-100 rounded-lg p-2.5 space-y-2">
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
           <div className="sm:col-span-3">
@@ -949,149 +1092,6 @@ export function FreightQuoteBuilderCard({
               />
             </div>
           </div>
-        </div>
-      </div>
-
-      {/* Linha 1: Transportadora, CEP, Qtd, Produto na Resposta, Unitário e VALOR DA NF (Unit. × Qtd) */}
-      <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
-        <div className="col-span-2 sm:col-span-2">
-          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-            Transportadora
-          </label>
-          <select
-            value={carrierName}
-            onChange={(e) => setCarrierName(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-slate-900"
-          >
-            {CARRIER_PRESETS.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="col-span-1 sm:col-span-2">
-          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-            CEP Destino
-          </label>
-          <div className="relative">
-            <input
-              type="text"
-              value={cepInput}
-              onChange={(e) => {
-                const digits = e.target.value.replace(/\D/g, "").slice(0, 8);
-                setCepInput(digits.length === 8 ? formatCep(digits) : e.target.value);
-                if (digits.length === 8) {
-                  void lookupCep(digits);
-                } else {
-                  setAddress(null);
-                  setCepError(null);
-                }
-              }}
-              placeholder="75115-660"
-              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900"
-            />
-            {lookingUpCep && (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 absolute right-2 top-2" />
-            )}
-          </div>
-          {cepError && (
-            <span className="block text-[9px] text-rose-600 mt-0.5">{cepError}</span>
-          )}
-        </div>
-
-        <div className="col-span-1 sm:col-span-2">
-          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-            Qtd ({quantityParts.unitLabel})
-          </label>
-          <input
-            type="number"
-            min={1}
-            max={999}
-            value={quantityInput}
-            onChange={(e) => setQuantityInput(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
-          />
-        </div>
-
-        <div className="col-span-2 sm:col-span-2">
-          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-            Produto / Potência
-          </label>
-          <input
-            type="text"
-            value={productLabel}
-            onChange={(e) => setProductLabel(e.target.value)}
-            placeholder="Ex: 600W"
-            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
-          />
-        </div>
-
-        <div className="col-span-1 sm:col-span-2">
-          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-            Preço Unit. (R$)
-          </label>
-          <input
-            type="text"
-            inputMode="decimal"
-            value={unitPriceInput}
-            onChange={(e) => setUnitPriceInput(e.target.value)}
-            placeholder="856,99"
-            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono text-slate-900"
-          />
-        </div>
-
-        <div className="col-span-1 sm:col-span-2">
-          <div className="flex items-center justify-between mb-0.5">
-            <label
-              className="text-[10px] font-bold text-sky-900"
-              title="Valor da NF na Cotação 1 (Unitário × Qtd). Digite aqui se quiser sobrescrever manualmente para Kits."
-            >
-              VALOR DA NF* (Cot.1)
-            </label>
-            <div className="flex items-center gap-1">
-              {volumeMetrics.isInvoiceOverridden && (
-                <button
-                  type="button"
-                  onClick={() => setInvoiceOverrideInput("")}
-                  title="Voltar para cálculo automático (Preço Unit. × Qtd)"
-                  className="text-amber-700 hover:text-amber-950"
-                >
-                  <RotateCcw className="w-2.5 h-2.5" />
-                </button>
-              )}
-              {volumeMetrics.effectiveInvoiceValueRs > 0 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void copyQuickField(
-                      "Valor da NF (Cot. 1)",
-                      formatCurrencyValuePtBr(volumeMetrics.effectiveInvoiceValueRs)
-                    )
-                  }
-                  title="Copiar Valor da NF (Cot. 1) para Etapa 4 da Translovato"
-                  className="text-sky-700 hover:text-sky-950"
-                >
-                  <Copy className="w-2.5 h-2.5" />
-                </button>
-              )}
-            </div>
-          </div>
-          <input
-            type="text"
-            inputMode="decimal"
-            value={
-              invoiceOverrideInput !== ""
-                ? invoiceOverrideInput
-                : volumeMetrics.calculatedInvoiceValueRs > 0
-                ? formatCurrencyValuePtBr(volumeMetrics.calculatedInvoiceValueRs)
-                : ""
-            }
-            onChange={(e) => setInvoiceOverrideInput(e.target.value)}
-            placeholder="856,99"
-            className="w-full rounded-lg border border-sky-400 bg-white px-2 py-1.5 text-xs font-mono font-extrabold text-sky-950"
-          />
         </div>
       </div>
 
