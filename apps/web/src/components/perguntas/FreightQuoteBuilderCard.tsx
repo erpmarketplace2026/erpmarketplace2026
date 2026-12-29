@@ -48,14 +48,23 @@ const DEFAULT_ERP_PRODUCT_STORAGE_KEY = "erp_perguntas_default_erp_product_id_v1
 const PRODUCT_CLASS_STORAGE_KEY = "erp_perguntas_translovato_product_class_v1";
 
 export interface FreightQuoteDraftSnapshot {
+  carrierName: string;
   quantity: number;
   productLabel: string;
+  kitLabel: string;
   cep: string;
   uf: string | null;
   city: string | null;
+  productInvoiceValue: number;
+  freightQuote1Amount: number;
+  quote1Code: string | null;
+  freightQuote2Amount: number;
+  quote2Code: string | null;
   freightPriceRs: number;
   deliveryBusinessDays: string;
   quoteCode: string | null;
+  savedSignature: string | null;
+  currentSignature: string;
 }
 
 interface FreightQuoteBuilderCardProps {
@@ -112,9 +121,15 @@ export function FreightQuoteBuilderCard({
   const [selectedErpProductId, setSelectedErpProductId] = useState<string>(erpProductId ?? "");
   const [erpSearchCode, setErpSearchCode] = useState<string>("");
 
-  // Classificação do campo PRODUTO* na Etapa 4 da Translovato
+  // Classificação do campo PRODUTO* na Etapa 4 da Translovato + CNPJ/CPF Etapas 1 e 2
   const [productClassification, setProductClassification] = useState<string>(
     DEFAULT_TRANSLOVATO_COMPANY.defaultProductClassification
+  );
+  const [senderCnpjInput, setSenderCnpjInput] = useState<string>(
+    DEFAULT_TRANSLOVATO_COMPANY.senderCnpjFormatted
+  );
+  const [recipientDocInput, setRecipientDocInput] = useState<string>(
+    DEFAULT_TRANSLOVATO_COMPANY.defaultRecipientDocumentFormatted
   );
 
   // Quantidade, Produto na resposta e Preço Unitário / Override de NF
@@ -154,6 +169,7 @@ export function FreightQuoteBuilderCard({
   const [dimensionsOpen, setDimensionsOpen] = useState<boolean>(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [savingQuote, setSavingQuote] = useState<boolean>(false);
+  const [savedSignature, setSavedSignature] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<{
     type: "success" | "error" | "info";
     text: string;
@@ -267,6 +283,8 @@ export function FreightQuoteBuilderCard({
     setFreightQuote2Input("");
     setQuote2Code("");
     setInformedOverride("");
+    setRecipientDocInput(senderCnpjInput);
+    setSavedSignature(null);
     setSaveMessage(null);
     setAddress(null);
     setCepError(null);
@@ -412,30 +430,83 @@ export function FreightQuoteBuilderCard({
   }, [informedOverride, calc.suggestedInformedAmount]);
 
   const activeQuoteCode = (quote2Code.trim() || quote1Code.trim() || "").toUpperCase();
+  const effectiveKitLabel = formatFreightProductPhrase(
+    quantityParts.quantity,
+    productLabel.trim() ||
+      extractDefaultQuoteProductLabel(defaultProductLabel) ||
+      "Produto"
+  );
+  const currentSignature = useMemo(
+    () =>
+      JSON.stringify({
+        q: questionId ?? null,
+        c: carrierName || "Translovato",
+        cep: cepInput.replace(/\D/g, ""),
+        kit: effectiveKitLabel,
+        inv: calc.productInvoiceValue,
+        q1: calc.freightQuote1Amount,
+        q1c: quote1Code.trim().toUpperCase(),
+        q2: calc.freightQuote2Amount,
+        q2c: quote2Code.trim().toUpperCase(),
+        inf: effectiveInformedAmount,
+        days: deliveryDays || "07",
+      }),
+    [
+      questionId,
+      carrierName,
+      cepInput,
+      effectiveKitLabel,
+      calc.productInvoiceValue,
+      calc.freightQuote1Amount,
+      quote1Code,
+      calc.freightQuote2Amount,
+      quote2Code,
+      effectiveInformedAmount,
+      deliveryDays,
+    ]
+  );
 
   useEffect(() => {
     onDraftChange?.({
+      carrierName: carrierName || "Translovato",
       quantity: quantityParts.quantity,
       productLabel:
         productLabel.trim() || extractDefaultQuoteProductLabel(defaultProductLabel),
+      kitLabel: effectiveKitLabel,
       cep: cepInput,
       uf: address?.uf ?? null,
       city: address?.city ?? null,
+      productInvoiceValue: calc.productInvoiceValue,
+      freightQuote1Amount: calc.freightQuote1Amount,
+      quote1Code: quote1Code.trim() ? quote1Code.trim().toUpperCase() : null,
+      freightQuote2Amount: calc.freightQuote2Amount,
+      quote2Code: quote2Code.trim() ? quote2Code.trim().toUpperCase() : null,
       freightPriceRs: effectiveInformedAmount,
       deliveryBusinessDays: deliveryDays || "07",
       quoteCode: activeQuoteCode || null,
+      savedSignature,
+      currentSignature,
     });
   }, [
     onDraftChange,
+    carrierName,
     quantityParts.quantity,
     productLabel,
     defaultProductLabel,
+    effectiveKitLabel,
     cepInput,
     address?.uf,
     address?.city,
+    calc.productInvoiceValue,
+    calc.freightQuote1Amount,
+    quote1Code,
+    calc.freightQuote2Amount,
+    quote2Code,
     effectiveInformedAmount,
     deliveryDays,
     activeQuoteCode,
+    savedSignature,
+    currentSignature,
   ]);
 
   const copyQuickField = async (label: string, value: string) => {
@@ -478,6 +549,8 @@ export function FreightQuoteBuilderCard({
     setSaveMessage(null);
     try {
       const res = await apiQuoteTranslovato({
+        senderCnpj: senderCnpjInput.replace(/\D/g, "") || null,
+        recipientDocument: recipientDocInput.replace(/\D/g, "") || null,
         destinationCep: cleanCep,
         destinationUf: address?.uf ?? null,
         destinationCity: address?.city ?? null,
@@ -580,6 +653,7 @@ export function FreightQuoteBuilderCard({
         marginPct: 5,
         freightInformedAmount: effectiveInformedAmount,
       });
+      setSavedSignature(currentSignature);
       setSaveMessage({ type: "success", text: res.message });
       onQuoteSaved?.();
       return true;
@@ -623,6 +697,12 @@ export function FreightQuoteBuilderCard({
           {copiedField && (
             <span className="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-bold">
               Copiado: {copiedField}
+            </span>
+          )}
+          {savedSignature && savedSignature === currentSignature && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-bold">
+              <CheckCircle2 className="w-3 h-3" />
+              Salva na planilha
             </span>
           )}
         </div>
@@ -812,16 +892,41 @@ export function FreightQuoteBuilderCard({
               type="button"
               onClick={() =>
                 void copyQuickField(
-                  "CNPJ",
-                  DEFAULT_TRANSLOVATO_COMPANY.senderCnpjDigits
+                  "CNPJ Remetente",
+                  senderCnpjInput.replace(/\D/g, "") ||
+                    DEFAULT_TRANSLOVATO_COMPANY.senderCnpjDigits
                 )
               }
-              title="Copiar CNPJ (Remetente e Destinatário)"
+              title={`Copiar CNPJ Remetente (${senderCnpjInput})`}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 hover:bg-sky-100 border border-slate-200 text-slate-700 font-mono text-[10px] font-bold transition-colors"
             >
-              <span>CNPJ</span>
+              <span>
+                {recipientDocInput.replace(/\D/g, "") ===
+                senderCnpjInput.replace(/\D/g, "")
+                  ? "CNPJ"
+                  : "CNPJ Remet."}
+              </span>
               <Copy className="w-2.5 h-2.5 text-sky-700" />
             </button>
+
+            {recipientDocInput.replace(/\D/g, "") !==
+              senderCnpjInput.replace(/\D/g, "") &&
+              recipientDocInput.replace(/\D/g, "").length >= 11 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyQuickField(
+                      "CPF/CNPJ Destinatário",
+                      recipientDocInput.replace(/\D/g, "")
+                    )
+                  }
+                  title={`Copiar CPF/CNPJ Destinatário (${recipientDocInput})`}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 font-mono text-[10px] font-bold transition-colors"
+                >
+                  <span>Dest: {recipientDocInput}</span>
+                  <Copy className="w-2.5 h-2.5 text-amber-800" />
+                </button>
+              )}
 
             {cleanDestinationCep.length === 8 && (
               <button
@@ -1038,15 +1143,90 @@ export function FreightQuoteBuilderCard({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
-              <span>
-                Remetente/Destinatário: <strong className="font-mono text-slate-700">{DEFAULT_TRANSLOVATO_COMPANY.senderCnpjFormatted}</strong> • Coleta: <strong className="font-mono text-slate-700">{DEFAULT_TRANSLOVATO_COMPANY.collectCepDigits}</strong> (Florianópolis/SC) • Redespacho: <strong>NÃO</strong>
-              </span>
-              {volumeMetrics.totalCubageM3 > 0 && (
-                <span className="font-mono">
-                  Cubagem ref.: {formatMetersPtBr(volumeMetrics.totalCubageM3, 4)} m³
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end pt-1 border-t border-slate-100">
+              <div className="sm:col-span-4">
+                <div className="flex items-center justify-between mb-0.5">
+                  <label className="text-[10px] font-bold text-slate-600">
+                    Etapa 1 — CNPJ Remetente*
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyQuickField(
+                        "CNPJ Remetente",
+                        senderCnpjInput.replace(/\D/g, "")
+                      )
+                    }
+                    title="Copiar CNPJ do Remetente (somente números)"
+                    className="text-sky-700 hover:text-sky-950"
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={senderCnpjInput}
+                  onChange={(e) => setSenderCnpjInput(e.target.value)}
+                  placeholder="78.323.094/0004-70"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                />
+              </div>
+
+              <div className="sm:col-span-4">
+                <div className="flex items-center justify-between mb-0.5">
+                  <label className="text-[10px] font-bold text-sky-900">
+                    Etapa 2 — CPF/CNPJ Destinatário (Comprador)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    {recipientDocInput.replace(/\D/g, "") !==
+                      senderCnpjInput.replace(/\D/g, "") && (
+                      <button
+                        type="button"
+                        onClick={() => setRecipientDocInput(senderCnpjInput)}
+                        title="Usar o mesmo CNPJ da empresa (padrão)"
+                        className="text-amber-700 hover:text-amber-950"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyQuickField(
+                          "CPF/CNPJ Destinatário",
+                          recipientDocInput.replace(/\D/g, "")
+                        )
+                      }
+                      title="Copiar CPF/CNPJ do Destinatário (somente números)"
+                      className="text-sky-700 hover:text-sky-950"
+                    >
+                      <Copy className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={recipientDocInput}
+                  onChange={(e) => setRecipientDocInput(e.target.value)}
+                  placeholder="78.323.094/0004-70 (ou CPF/CNPJ do comprador)"
+                  className="w-full rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-900"
+                />
+              </div>
+
+              <div className="sm:col-span-4 flex flex-col justify-end text-[10px] text-slate-500 pb-1">
+                <span>
+                  Coleta:{" "}
+                  <strong className="font-mono text-slate-700">
+                    {DEFAULT_TRANSLOVATO_COMPANY.collectCepDigits}
+                  </strong>{" "}
+                  (Florianópolis/SC) • Redespacho: <strong>NÃO</strong>
                 </span>
-              )}
+                {volumeMetrics.totalCubageM3 > 0 && (
+                  <span className="font-mono">
+                    Cubagem ref.: {formatMetersPtBr(volumeMetrics.totalCubageM3, 4)} m³
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">

@@ -227,7 +227,12 @@ export async function apiFetchFreightQuotes(params?: {
 
 export async function apiSaveFreightQuote(
   payload: CreateFreightQuotePayload
-): Promise<{ success: true; quote: FreightQuoteLogDto; message: string }> {
+): Promise<{
+  success: true;
+  deduplicated?: boolean;
+  quote: FreightQuoteLogDto;
+  message: string;
+}> {
   const res = await fetch("/api/perguntas/quotes", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -254,6 +259,8 @@ export async function apiFetchErpFreightProducts(): Promise<{
 }
 
 export interface TranslovatoAutoQuoteRequestDto {
+  senderCnpj?: string | null;
+  recipientDocument?: string | null;
   destinationCep: string;
   destinationUf?: string | null;
   destinationCity?: string | null;

@@ -198,35 +198,80 @@ export async function POST(request: NextRequest) {
 
   try {
     const admin = createSupabaseAdminClient();
-    const { data, error } = await admin
-      .from("freight_quotes_log")
-      .insert({
-        organization_id: auth.organizationId,
-        quote_date: input.quoteDate || todayBr,
-        channel: input.channel,
-        carrier_name: input.carrierName,
-        customer_name: input.customerName || null,
-        kit_label: input.kitLabel,
-        cep: input.cep.replace(/\D/g, "").slice(0, 8),
-        city: input.city || null,
-        state_uf: input.stateUf ? formatStateUfFull(input.stateUf) : null,
-        listing_item_id: input.listingItemId || null,
-        question_id: input.questionId ?? null,
-        product_invoice_value: calc.productInvoiceValue,
-        freight_quote1_amount: calc.freightQuote1Amount,
-        delivery_business_days: input.deliveryBusinessDays ?? null,
-        quote1_code: input.quote1Code ? input.quote1Code.toUpperCase() : null,
-        full_invoice_value: calc.fullInvoiceValue,
-        freight_quote2_amount: calc.freightQuote2Amount,
-        quote2_code: input.quote2Code ? input.quote2Code.toUpperCase() : null,
-        margin_pct: calc.marginPct,
-        freight_with_margin_amount: calc.freightWithMarginAmount,
-        freight_informed_amount: informedAmount,
-        notes: input.notes || null,
-        created_by: auth.userId,
-      })
-      .select("*")
-      .single();
+    const rowPayload = {
+      organization_id: auth.organizationId,
+      quote_date: input.quoteDate || todayBr,
+      channel: input.channel,
+      carrier_name: input.carrierName,
+      customer_name: input.customerName || null,
+      kit_label: input.kitLabel,
+      cep: input.cep.replace(/\D/g, "").slice(0, 8),
+      city: input.city || null,
+      state_uf: input.stateUf ? formatStateUfFull(input.stateUf) : null,
+      listing_item_id: input.listingItemId || null,
+      question_id: input.questionId ?? null,
+      product_invoice_value: calc.productInvoiceValue,
+      freight_quote1_amount: calc.freightQuote1Amount,
+      delivery_business_days: input.deliveryBusinessDays ?? null,
+      quote1_code: input.quote1Code ? input.quote1Code.toUpperCase() : null,
+      full_invoice_value: calc.fullInvoiceValue,
+      freight_quote2_amount: calc.freightQuote2Amount,
+      quote2_code: input.quote2Code ? input.quote2Code.toUpperCase() : null,
+      margin_pct: calc.marginPct,
+      freight_with_margin_amount: calc.freightWithMarginAmount,
+      freight_informed_amount: informedAmount,
+      notes: input.notes || null,
+    };
+
+    // Proteção anti-duplicidade: se já existir cotação salva para esta mesma pergunta (question_id),
+    // atualiza o registro existente em vez de criar uma linha duplicada na planilha.
+    let existingId: string | null = null;
+    if (input.questionId != null) {
+      let existingQuery = admin
+        .from("freight_quotes_log")
+        .select("id")
+        .eq("question_id", input.questionId)
+        .order("created_at", { ascending: false })
+        .limit(1);
+
+      if (auth.organizationId) {
+        existingQuery = existingQuery.eq("organization_id", auth.organizationId);
+      } else {
+        existingQuery = existingQuery.eq("created_by", auth.userId);
+      }
+
+      const { data: existingRows, error: existingErr } = await existingQuery;
+      if (existingErr) {
+        if (isMissingTableError(existingErr)) {
+          return NextResponse.json(
+            {
+              success: false,
+              error:
+                "Tabela freight_quotes_log ainda não foi aplicada no Supabase. Rode a migration 20261229110000_create_freight_quotes_log.sql.",
+            },
+            { status: 503 }
+          );
+        }
+      } else if (existingRows && existingRows.length > 0) {
+        existingId = String(existingRows[0].id);
+      }
+    }
+
+    const { data, error } = existingId
+      ? await admin
+          .from("freight_quotes_log")
+          .update(rowPayload)
+          .eq("id", existingId)
+          .select("*")
+          .single()
+      : await admin
+          .from("freight_quotes_log")
+          .insert({
+            ...rowPayload,
+            created_by: auth.userId,
+          })
+          .select("*")
+          .single();
 
     if (error) {
       if (isMissingTableError(error)) {
@@ -248,10 +293,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         success: true,
+        deduplicated: Boolean(existingId),
         quote: mapRow(data),
-        message: "Cotação salva na planilha com sucesso!",
+        message: existingId
+          ? "Cotação atualizada na planilha (sem duplicar)!"
+          : "Cotação salva na planilha com sucesso!",
       },
-      { status: 201 }
+      { status: existingId ? 200 : 201 }
     );
   } catch (err) {
     return NextResponse.json(

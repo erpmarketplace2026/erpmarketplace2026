@@ -29,6 +29,7 @@ import {
   extractBuyerFirstName,
   extractDefaultQuoteProductLabel,
   formatCustomerDisplayForSheet,
+  formatStateUfFull,
   interpolateQuickReplyTemplate,
   replaceGreetingBuyerFirstName,
   type QuickReplyTemplate,
@@ -36,6 +37,7 @@ import {
 import {
   apiFetchMlQuestions,
   apiFetchShopeeQuestions,
+  apiSaveFreightQuote,
   apiSendMlAnswer,
   type MlQuestionDto,
   type MlQuestionsResponseDto,
@@ -87,7 +89,9 @@ export function PerguntasWorkspace() {
 
   const [answerText, setAnswerText] = useState<string>("");
   const [sendingAnswer, setSendingAnswer] = useState<boolean>(false);
-  const [confirmSendOpen, setConfirmSendOpen] = useState<boolean>(false);
+  const [confirmSendMode, setConfirmSendMode] = useState<
+    null | "send_only" | "send_and_save"
+  >(null);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -209,7 +213,7 @@ export function PerguntasWorkspace() {
 
   useEffect(() => {
     setAnswerText(activeQuestion?.answerText ?? "");
-    setConfirmSendOpen(false);
+    setConfirmSendMode(null);
     if (!activeQuestion) {
       setMlCustomBuyerName("");
       return;
@@ -352,7 +356,7 @@ export function PerguntasWorkspace() {
     }
   };
 
-  const handleSendAnswerToMl = async () => {
+  const handleSendAnswerToMl = async (saveToSheet: boolean) => {
     if (!activeQuestion) return;
     const clean = answerText.trim();
     if (clean.length < 2) {
@@ -368,8 +372,62 @@ export function PerguntasWorkspace() {
         questionId: activeQuestion.id,
         text: clean,
       });
-      setFeedback({ type: "success", message: res.message });
-      setConfirmSendOpen(false);
+
+      // Salva na planilha apenas quando escolhido "Enviar ao ML + Salvar na Planilha",
+      // sem duplicar caso o operador já tenha clicado em "Salvar na Planilha" antes!
+      let sheetNote = "";
+      if (saveToSheet) {
+        const draft = mlFreightDraft;
+        const cleanCep = (draft?.cep ?? "").replace(/\D/g, "");
+
+        if (draft && cleanCep.length === 8) {
+          const alreadySavedSameData =
+            draft.savedSignature != null &&
+            draft.savedSignature === draft.currentSignature;
+
+          if (alreadySavedSameData) {
+            sheetNote = " (Cotação já estava salva na planilha, sem duplicar.)";
+          } else {
+            try {
+              const daysNum = Number(
+                String(draft.deliveryBusinessDays || "").replace(/\D/g, "")
+              );
+              const saveRes = await apiSaveFreightQuote({
+                channel: "mercadolivre",
+                carrierName: draft.carrierName || "Translovato",
+                customerName: effectiveMlSheetCustomerName,
+                kitLabel: draft.kitLabel || activeQuestion.item.title,
+                cep: cleanCep,
+                city: draft.city ?? null,
+                stateUf: draft.uf ? formatStateUfFull(draft.uf) : null,
+                listingItemId: activeQuestion.itemId,
+                questionId: activeQuestion.id,
+                productInvoiceValue: draft.productInvoiceValue,
+                freightQuote1Amount: draft.freightQuote1Amount,
+                deliveryBusinessDays:
+                  Number.isFinite(daysNum) && daysNum > 0 ? daysNum : null,
+                quote1Code: draft.quote1Code,
+                freightQuote2Amount: draft.freightQuote2Amount,
+                quote2Code: draft.quote2Code,
+                marginPct: 5,
+                freightInformedAmount: draft.freightPriceRs,
+              });
+              setQuotesRefreshSignal((n) => n + 1);
+              sheetNote = saveRes.deduplicated
+                ? " Cotação atualizada na planilha (sem duplicar)."
+                : " Cotação salva na planilha!";
+            } catch {
+              sheetNote =
+                " (Atenção: resposta enviada ao ML, mas não foi possível salvar na planilha automaticamente.)";
+            }
+          }
+        } else {
+          sheetNote = " (Sem CEP válido preenchido para salvar na planilha.)";
+        }
+      }
+
+      setFeedback({ type: "success", message: `${res.message}${sheetNote}` });
+      setConfirmSendMode(null);
       setAnswerText("");
 
       // Remove a pergunta respondida da fila local imediatamente sem gastar CPU extra
@@ -1105,7 +1163,7 @@ export function PerguntasWorkspace() {
                       value={answerText}
                       onChange={(e) => {
                         setAnswerText(e.target.value);
-                        setConfirmSendOpen(false);
+                        setConfirmSendMode(null);
                       }}
                       placeholder="Escreva a resposta para o comprador ou clique em 'Montar Resposta de Frete' acima..."
                       className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600 disabled:bg-slate-50"
@@ -1116,7 +1174,7 @@ export function PerguntasWorkspace() {
                         {answerText.length} / 2000 caracteres
                       </span>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => void handleCopyText(answerText)}
@@ -1128,25 +1186,42 @@ export function PerguntasWorkspace() {
                         </button>
 
                         {activeQuestion.status === "UNANSWERED" &&
-                          (!confirmSendOpen ? (
-                            <button
-                              type="button"
-                              disabled={!answerText.trim() || sendingAnswer}
-                              onClick={() => setConfirmSendOpen(true)}
-                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs disabled:opacity-40"
-                            >
-                              <Send className="w-3.5 h-3.5" />
-                              <span>Enviar Resposta ao Mercado Livre</span>
-                            </button>
+                          (!confirmSendMode ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!answerText.trim() || sendingAnswer}
+                                onClick={() => setConfirmSendMode("send_only")}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 text-xs font-bold disabled:opacity-40 transition-colors"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>Enviar ao ML (Sem Planilha)</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!answerText.trim() || sendingAnswer}
+                                onClick={() => setConfirmSendMode("send_and_save")}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs disabled:opacity-40 transition-colors"
+                              >
+                                <FileSpreadsheet className="w-3.5 h-3.5" />
+                                <span>Enviar ao ML + Salvar na Planilha</span>
+                              </button>
+                            </>
                           ) : (
-                            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-300">
+                            <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-300">
                               <span className="text-[11px] font-bold text-amber-950">
-                                Confirmar envio ao cliente?
+                                {confirmSendMode === "send_and_save"
+                                  ? "Confirmar envio ao ML + salvar na planilha?"
+                                  : "Confirmar envio ao ML (sem salvar na planilha)?"}
                               </span>
                               <button
                                 type="button"
                                 disabled={sendingAnswer}
-                                onClick={() => void handleSendAnswerToMl()}
+                                onClick={() =>
+                                  void handleSendAnswerToMl(
+                                    confirmSendMode === "send_and_save"
+                                  )
+                                }
                                 className="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1"
                               >
                                 {sendingAnswer ? (
@@ -1154,12 +1229,16 @@ export function PerguntasWorkspace() {
                                 ) : (
                                   <Send className="w-3 h-3" />
                                 )}
-                                <span>Sim, Enviar</span>
+                                <span>
+                                  {confirmSendMode === "send_and_save"
+                                    ? "Sim, Enviar + Salvar"
+                                    : "Sim, Enviar"}
+                                </span>
                               </button>
                               <button
                                 type="button"
                                 disabled={sendingAnswer}
-                                onClick={() => setConfirmSendOpen(false)}
+                                onClick={() => setConfirmSendMode(null)}
                                 className="px-2 py-1 rounded bg-white border border-slate-300 text-slate-700 text-xs font-semibold"
                               >
                                 Cancelar

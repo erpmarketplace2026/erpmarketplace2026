@@ -11,6 +11,8 @@ import {
 export const dynamic = "force-dynamic";
 
 const translovatoQuoteRequestSchema = z.object({
+  senderCnpj: z.string().trim().max(24).nullable().optional(),
+  recipientDocument: z.string().trim().max(24).nullable().optional(),
   destinationCep: z.string().trim().min(8).max(12),
   destinationUf: z.string().trim().max(40).nullable().optional(),
   destinationCity: z.string().trim().max(120).nullable().optional(),
@@ -116,7 +118,9 @@ export async function POST(request: NextRequest) {
 
   const d = parsed.data;
   const senderCnpj =
-    process.env.TRANSLOVATO_SENDER_CNPJ || DEFAULT_TRANSLOVATO_COMPANY.senderCnpjDigits;
+    d.senderCnpj?.replace(/\D/g, "") ||
+    process.env.TRANSLOVATO_SENDER_CNPJ ||
+    DEFAULT_TRANSLOVATO_COMPANY.senderCnpjDigits;
   const senderLegalName =
     process.env.TRANSLOVATO_SENDER_NAME || DEFAULT_TRANSLOVATO_COMPANY.legalName;
   const collectCep =
@@ -126,7 +130,9 @@ export async function POST(request: NextRequest) {
   const collectCity =
     process.env.TRANSLOVATO_ORIGIN_CITY || DEFAULT_TRANSLOVATO_COMPANY.collectCity;
   const recipientDocument =
-    process.env.TRANSLOVATO_RECIPIENT_DOC || senderCnpj;
+    d.recipientDocument?.replace(/\D/g, "") ||
+    process.env.TRANSLOVATO_RECIPIENT_DOC ||
+    senderCnpj;
 
   // Payload Etapa 1 + Etapa 2 + Etapa 4 (Cotação 1: somente produtos)
   const payloadQuote1 = buildTranslovatoQuotePayload({
