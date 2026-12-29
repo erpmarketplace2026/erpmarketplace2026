@@ -25,6 +25,7 @@ import {
   Wallet,
   Package,
   Calculator,
+  MessageSquare,
 } from "lucide-react";
 import {
   getCurrentUserProfileAndOrg,
@@ -152,6 +153,12 @@ function SidebarContent() {
           },
         ]
       : []),
+    {
+      label: "Perguntas",
+      href: "/perguntas",
+      icon: MessageSquare,
+      badge: "ML/SHP",
+    },
     {
       label: "Gestão de Vendas & Repasse",
       href: "/vendas/gestao-diaria",
