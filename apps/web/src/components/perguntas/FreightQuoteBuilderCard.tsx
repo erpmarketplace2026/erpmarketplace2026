@@ -4,12 +4,15 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Box,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   FileSpreadsheet,
   Loader2,
   MapPin,
   RotateCcw,
   Save,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Truck,
@@ -148,6 +151,7 @@ export function FreightQuoteBuilderCard({
   const [informedOverride, setInformedOverride] = useState<string>("");
 
   const [quotingApi, setQuotingApi] = useState<boolean>(false);
+  const [dimensionsOpen, setDimensionsOpen] = useState<boolean>(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [savingQuote, setSavingQuote] = useState<boolean>(false);
   const [saveMessage, setSaveMessage] = useState<{
@@ -782,317 +786,346 @@ export function FreightQuoteBuilderCard({
         </div>
       </div>
 
-      {/* Bloco de Peso e Dimensões: Vínculo / Busca do Produto ERP + Etapas 1, 2 e 4 Translovato */}
-      <div className="bg-white/90 border border-sky-100 rounded-lg p-2.5 space-y-2">
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-          <div className="sm:col-span-3">
-            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-              Código / SKU Produto ERP
-            </label>
-            <input
-              type="text"
-              value={erpSearchCode}
-              onChange={(e) => handleSearchCodeCommit(e.target.value)}
-              placeholder={
-                selectedErpProduct
-                  ? `${selectedErpProduct.code || selectedErpProduct.sku}`
-                  : "Digite cód/SKU (ex: 600W)"
-              }
-              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono uppercase text-slate-900"
-            />
-          </div>
-
-          <div className="sm:col-span-6">
-            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-              Modelo no Cadastro de Produtos (puxa Peso e Medidas p/ Translovato)
-            </label>
-            <div className="flex items-center gap-1.5">
-              <select
-                value={selectedErpProductId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setSelectedErpProductId(id);
-                  const found = erpProducts.find((p) => p.id === id) ?? null;
-                  if (found) {
-                    setErpSearchCode(found.code || found.sku);
-                    applyErpProductDimensions(found);
-                  }
-                }}
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
-              >
-                <option value="">
-                  {erpProducts.length === 0
-                    ? "Nenhum produto cadastrado em Produtos ERP (preencha medidas abaixo)"
-                    : "Selecione a placa / produto do ERP..."}
-                </option>
-                {erpProducts.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    [{p.code || p.sku}] {p.name}{" "}
-                    {p.weightGrams > 0
-                      ? `• ${(p.weightGrams / 1000).toFixed(1)}kg`
-                      : ""}
-                  </option>
-                ))}
-              </select>
-
-              {selectedErpProductId && (
-                <button
-                  type="button"
-                  onClick={handleToggleDefaultProduct}
-                  title={
-                    defaultErpProductId === selectedErpProductId
-                      ? "Produto padrão ativo para novas cotações"
-                      : "Definir este modelo como padrão automático nas próximas cotações"
-                  }
-                  className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[10px] font-bold shrink-0 ${
-                    defaultErpProductId === selectedErpProductId
-                      ? "bg-amber-100 border-amber-300 text-amber-950"
-                      : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
-                  }`}
-                >
-                  <Star
-                    className={`w-3 h-3 ${
-                      defaultErpProductId === selectedErpProductId
-                        ? "fill-amber-500 text-amber-600"
-                        : ""
-                    }`}
-                  />
-                  <span>Padrão</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="sm:col-span-3">
-            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-              Etapa 4 — Campo PRODUTO*
-            </label>
-            <input
-              type="text"
-              value={productClassification}
-              onChange={(e) => {
-                setProductClassification(e.target.value);
-                try {
-                  window.localStorage.setItem(
-                    PRODUCT_CLASS_STORAGE_KEY,
-                    e.target.value
-                  );
-                } catch {
-                  // Ignora
-                }
-              }}
-              placeholder="PAINEL SOLAR / DIVERSOS"
-              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
-            />
-          </div>
-        </div>
-
-        {/* Resumo Etapas 1, 2 e 4 da Translovato (em METROS e KG × Qtd, com cópia em 1 clique!) */}
-        <div className="pt-1.5 border-t border-slate-100 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600">
-            <div className="flex flex-wrap items-center gap-1.5">
+      {/* Bloco 2: Faixa Resumo Translovato (1 clique p/ copiar) + Gaveta Retrátil de Produto ERP / Medidas */}
+      <div className="bg-white/95 border border-sky-200/80 rounded-lg p-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="inline-flex items-center gap-1 font-bold text-slate-800 mr-0.5">
               <Box className="w-3.5 h-3.5 text-sky-700" />
-              <strong className="text-slate-800">Etapas 1 e 2 (Translovato):</strong>
+              <span>Translovato:</span>
+            </span>
+
+            {selectedErpProduct ? (
+              <span
+                className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-800 text-[10px] font-bold max-w-[200px] truncate"
+                title={`[${selectedErpProduct.code || selectedErpProduct.sku}] ${selectedErpProduct.name}`}
+              >
+                {selectedErpProduct.name}
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-semibold">
+                Sem produto ERP selecionado
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                void copyQuickField(
+                  "CNPJ",
+                  DEFAULT_TRANSLOVATO_COMPANY.senderCnpjDigits
+                )
+              }
+              title="Copiar CNPJ (Remetente e Destinatário)"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 hover:bg-sky-100 border border-slate-200 text-slate-700 font-mono text-[10px] font-bold transition-colors"
+            >
+              <span>CNPJ</span>
+              <Copy className="w-2.5 h-2.5 text-sky-700" />
+            </button>
+
+            {cleanDestinationCep.length === 8 && (
               <button
                 type="button"
                 onClick={() =>
-                  void copyQuickField(
-                    "CNPJ",
-                    DEFAULT_TRANSLOVATO_COMPANY.senderCnpjDigits
-                  )
+                  void copyQuickField("CEP Entrega", cleanDestinationCep)
                 }
-                title="Clique para copiar o CNPJ (Remetente e Destinatário)"
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 hover:bg-sky-100 text-slate-800 font-mono font-bold"
+                title="Copiar CEP de Entrega sem traço"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 font-mono text-[10px] font-bold transition-colors"
               >
-                <span>CNPJ Remet/Dest: {DEFAULT_TRANSLOVATO_COMPANY.senderCnpjFormatted}</span>
-                <Copy className="w-2.5 h-2.5 text-sky-700" />
+                <span>CEP {cleanDestinationCep}</span>
+                <Copy className="w-2.5 h-2.5" />
               </button>
-              <span>• Coleta: {DEFAULT_TRANSLOVATO_COMPANY.collectCepDigits} (Florianópolis/SC)</span>
-              <span>• Redespacho: NÃO</span>
-              {cleanDestinationCep.length === 8 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void copyQuickField("CEP Entrega", cleanDestinationCep)
-                  }
-                  title="Clique para copiar o CEP de Entrega sem traço"
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-100 hover:bg-sky-200 text-sky-950 font-mono font-bold"
-                >
-                  <span>CEP Entrega: {cleanDestinationCep}</span>
-                  <Copy className="w-2.5 h-2.5" />
-                </button>
-              )}
-            </div>
-            {volumeMetrics.totalCubageM3 > 0 && (
-              <span
-                className="font-mono text-[10px] text-slate-500"
-                title="Peso cubado oficial calculado diretamente pela API da Translovato"
-              >
-                Cubagem ref.: {formatMetersPtBr(volumeMetrics.totalCubageM3, 4)} m³
-              </span>
             )}
-          </div>
 
-          {/* Campos Etapa 4 em Metros e Kg */}
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-            <div>
-              <label className="block text-[9px] font-bold text-slate-500 mb-0.5">
-                Peso Unit. (kg)
-              </label>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={unitWeightKgInput}
-                onChange={(e) => setUnitWeightKgInput(e.target.value)}
-                placeholder="31,50"
-                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono text-slate-900"
-              />
-            </div>
+            <button
+              type="button"
+              disabled={volumeMetrics.totalWeightKg <= 0}
+              onClick={() =>
+                void copyQuickField(
+                  "Peso Total (kg)",
+                  formatCurrencyValuePtBr(volumeMetrics.totalWeightKg)
+                )
+              }
+              title="Copiar Peso Total (kg) para Etapa 4 da Translovato"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-950 font-mono text-[10px] font-bold transition-colors disabled:opacity-50"
+            >
+              <span>{formatCurrencyValuePtBr(volumeMetrics.totalWeightKg)} kg</span>
+              <Copy className="w-2.5 h-2.5" />
+            </button>
 
-            <div className="bg-sky-50/80 border border-sky-200 rounded px-2 py-1 flex flex-col justify-between">
-              <div className="flex items-center justify-between">
-                <span className="text-[9px] font-bold text-sky-900 uppercase">
-                  PESO TOTAL (KG)*
-                </span>
-                {volumeMetrics.totalWeightKg > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void copyQuickField(
-                        "Peso Total (kg)",
-                        formatCurrencyValuePtBr(volumeMetrics.totalWeightKg)
-                      )
-                    }
-                    title="Copiar Peso Total (kg) para Etapa 4 da Translovato"
-                    className="text-sky-700 hover:text-sky-950"
-                  >
-                    <Copy className="w-2.5 h-2.5" />
-                  </button>
-                )}
-              </div>
-              <span className="text-xs font-mono font-extrabold text-sky-950">
-                {formatCurrencyValuePtBr(volumeMetrics.totalWeightKg)} kg
-              </span>
-            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void copyQuickField(
+                  "Qtd. Volumes",
+                  String(volumeMetrics.volumesQty)
+                )
+              }
+              title="Copiar Qtd. Volumes para Etapa 4 da Translovato"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-950 font-mono text-[10px] font-bold transition-colors"
+            >
+              <span>{volumeMetrics.volumesQty} vol.</span>
+              <Copy className="w-2.5 h-2.5" />
+            </button>
 
-            <div className="bg-sky-50/80 border border-sky-200 rounded px-2 py-1 flex flex-col justify-between">
-              <div className="flex items-center justify-between">
-                <span className="text-[9px] font-bold text-sky-900 uppercase">
-                  QTD. VOLUMES*
-                </span>
+            {(volumeMetrics.heightM > 0 ||
+              volumeMetrics.widthM > 0 ||
+              volumeMetrics.depthM > 0) && (
+              <div className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 overflow-hidden font-mono text-[10px]">
                 <button
                   type="button"
                   onClick={() =>
                     void copyQuickField(
-                      "Qtd. Volumes",
-                      String(volumeMetrics.volumesQty)
+                      "Altura (m)",
+                      formatMetersPtBr(volumeMetrics.heightM, 4)
                     )
                   }
-                  title="Copiar Qtd. Volumes para Etapa 4 da Translovato"
-                  className="text-sky-700 hover:text-sky-950"
+                  title="Copiar Altura (m)"
+                  className="px-1.5 py-0.5 hover:bg-sky-100 text-slate-800 font-bold"
                 >
-                  <Copy className="w-2.5 h-2.5" />
+                  A:{formatMetersPtBr(volumeMetrics.heightM, 3)}
+                </button>
+                <span className="text-slate-300">×</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyQuickField(
+                      "Largura (m)",
+                      formatMetersPtBr(volumeMetrics.widthM, 4)
+                    )
+                  }
+                  title="Copiar Largura (m)"
+                  className="px-1.5 py-0.5 hover:bg-sky-100 text-slate-800 font-bold"
+                >
+                  L:{formatMetersPtBr(volumeMetrics.widthM, 3)}
+                </button>
+                <span className="text-slate-300">×</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyQuickField(
+                      "Profundidade (m)",
+                      formatMetersPtBr(volumeMetrics.depthM, 4)
+                    )
+                  }
+                  title="Copiar Profundidade (m)"
+                  className="px-1.5 py-0.5 hover:bg-sky-100 text-slate-800 font-bold"
+                >
+                  P:{formatMetersPtBr(volumeMetrics.depthM, 3)}m
                 </button>
               </div>
-              <span className="text-xs font-mono font-extrabold text-sky-950">
-                {volumeMetrics.volumesQty} vol.
-              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setDimensionsOpen((v) => !v)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[10px] font-bold shrink-0 transition-colors"
+          >
+            <SlidersHorizontal className="w-3 h-3 text-sky-700" />
+            <span>{dimensionsOpen ? "Ocultar Medidas" : "Editar Produto / Medidas"}</span>
+            {dimensionsOpen ? (
+              <ChevronUp className="w-3 h-3" />
+            ) : (
+              <ChevronDown className="w-3 h-3" />
+            )}
+          </button>
+        </div>
+
+        {/* Gaveta expandida sob demanda para trocar modelo ERP ou ajustar medidas em metros */}
+        {dimensionsOpen && (
+          <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+              <div className="sm:col-span-3">
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Código / SKU Produto ERP
+                </label>
+                <input
+                  type="text"
+                  value={erpSearchCode}
+                  onChange={(e) => handleSearchCodeCommit(e.target.value)}
+                  placeholder={
+                    selectedErpProduct
+                      ? `${selectedErpProduct.code || selectedErpProduct.sku}`
+                      : "Digite cód/SKU (ex: 600W)"
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono uppercase text-slate-900"
+                />
+              </div>
+
+              <div className="sm:col-span-6">
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Modelo no Cadastro de Produtos (puxa Peso e Medidas p/ Translovato)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={selectedErpProductId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setSelectedErpProductId(id);
+                      const found = erpProducts.find((p) => p.id === id) ?? null;
+                      if (found) {
+                        setErpSearchCode(found.code || found.sku);
+                        applyErpProductDimensions(found);
+                      }
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                  >
+                    <option value="">
+                      {erpProducts.length === 0
+                        ? "Nenhum produto cadastrado em Produtos ERP (preencha medidas abaixo)"
+                        : "Selecione a placa / produto do ERP..."}
+                    </option>
+                    {erpProducts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        [{p.code || p.sku}] {p.name}{" "}
+                        {p.weightGrams > 0
+                          ? `• ${(p.weightGrams / 1000).toFixed(1)}kg`
+                          : ""}
+                      </option>
+                    ))}
+                  </select>
+
+                  {selectedErpProductId && (
+                    <button
+                      type="button"
+                      onClick={handleToggleDefaultProduct}
+                      title={
+                        defaultErpProductId === selectedErpProductId
+                          ? "Produto padrão ativo para novas cotações"
+                          : "Definir este modelo como padrão automático nas próximas cotações"
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[10px] font-bold shrink-0 ${
+                        defaultErpProductId === selectedErpProductId
+                          ? "bg-amber-100 border-amber-300 text-amber-950"
+                          : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      <Star
+                        className={`w-3 h-3 ${
+                          defaultErpProductId === selectedErpProductId
+                            ? "fill-amber-500 text-amber-600"
+                            : ""
+                        }`}
+                      />
+                      <span>Padrão</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Etapa 4 — Campo PRODUTO*
+                </label>
+                <input
+                  type="text"
+                  value={productClassification}
+                  onChange={(e) => {
+                    setProductClassification(e.target.value);
+                    try {
+                      window.localStorage.setItem(
+                        PRODUCT_CLASS_STORAGE_KEY,
+                        e.target.value
+                      );
+                    } catch {
+                      // Ignora
+                    }
+                  }}
+                  placeholder="PAINEL SOLAR / DIVERSOS"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                />
+              </div>
             </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-0.5">
-                <label className="text-[9px] font-bold text-slate-600 uppercase">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+              <span>
+                Remetente/Destinatário: <strong className="font-mono text-slate-700">{DEFAULT_TRANSLOVATO_COMPANY.senderCnpjFormatted}</strong> • Coleta: <strong className="font-mono text-slate-700">{DEFAULT_TRANSLOVATO_COMPANY.collectCepDigits}</strong> (Florianópolis/SC) • Redespacho: <strong>NÃO</strong>
+              </span>
+              {volumeMetrics.totalCubageM3 > 0 && (
+                <span className="font-mono">
+                  Cubagem ref.: {formatMetersPtBr(volumeMetrics.totalCubageM3, 4)} m³
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+              <div>
+                <label className="block text-[9px] font-bold text-slate-500 mb-0.5">
+                  Peso Unit. (kg)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={unitWeightKgInput}
+                  onChange={(e) => setUnitWeightKgInput(e.target.value)}
+                  placeholder="31,50"
+                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono text-slate-900"
+                />
+              </div>
+
+              <div className="bg-sky-50/80 border border-sky-200 rounded px-2 py-1 flex flex-col justify-between">
+                <span className="text-[9px] font-bold text-sky-900 uppercase">
+                  PESO TOTAL (KG)*
+                </span>
+                <span className="text-xs font-mono font-extrabold text-sky-950">
+                  {formatCurrencyValuePtBr(volumeMetrics.totalWeightKg)} kg
+                </span>
+              </div>
+
+              <div className="bg-sky-50/80 border border-sky-200 rounded px-2 py-1 flex flex-col justify-between">
+                <span className="text-[9px] font-bold text-sky-900 uppercase">
+                  QTD. VOLUMES*
+                </span>
+                <span className="text-xs font-mono font-extrabold text-sky-950">
+                  {volumeMetrics.volumesQty} vol.
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[9px] font-bold text-slate-600 uppercase mb-0.5">
                   ALTURA (M)*
                 </label>
-                {volumeMetrics.heightM > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void copyQuickField(
-                        "Altura (m)",
-                        formatMetersPtBr(volumeMetrics.heightM, 4)
-                      )
-                    }
-                    className="text-sky-700 hover:text-sky-950"
-                    title="Copiar Altura em metros"
-                  >
-                    <Copy className="w-2.5 h-2.5" />
-                  </button>
-                )}
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={heightMInput}
+                  onChange={(e) => setHeightMInput(e.target.value)}
+                  placeholder="2,28"
+                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono font-bold text-slate-900"
+                />
               </div>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={heightMInput}
-                onChange={(e) => setHeightMInput(e.target.value)}
-                placeholder="2,28"
-                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono font-bold text-slate-900"
-              />
-            </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-0.5">
-                <label className="text-[9px] font-bold text-slate-600 uppercase">
+              <div>
+                <label className="block text-[9px] font-bold text-slate-600 uppercase mb-0.5">
                   LARGURA (M)*
                 </label>
-                {volumeMetrics.widthM > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void copyQuickField(
-                        "Largura (m)",
-                        formatMetersPtBr(volumeMetrics.widthM, 4)
-                      )
-                    }
-                    className="text-sky-700 hover:text-sky-950"
-                    title="Copiar Largura em metros"
-                  >
-                    <Copy className="w-2.5 h-2.5" />
-                  </button>
-                )}
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={widthMInput}
+                  onChange={(e) => setWidthMInput(e.target.value)}
+                  placeholder="1,13"
+                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono font-bold text-slate-900"
+                />
               </div>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={widthMInput}
-                onChange={(e) => setWidthMInput(e.target.value)}
-                placeholder="1,13"
-                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono font-bold text-slate-900"
-              />
-            </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-0.5">
-                <label className="text-[9px] font-bold text-slate-600 uppercase">
+              <div>
+                <label className="block text-[9px] font-bold text-slate-600 uppercase mb-0.5">
                   PROFUNDIDADE (M)*
                 </label>
-                {volumeMetrics.depthM > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void copyQuickField(
-                        "Profundidade (m)",
-                        formatMetersPtBr(volumeMetrics.depthM, 4)
-                      )
-                    }
-                    className="text-sky-700 hover:text-sky-950"
-                    title="Copiar Profundidade em metros"
-                  >
-                    <Copy className="w-2.5 h-2.5" />
-                  </button>
-                )}
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={depthMInput}
+                  onChange={(e) => setDepthMInput(e.target.value)}
+                  placeholder="0,04"
+                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono font-bold text-slate-900"
+                />
               </div>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={depthMInput}
-                onChange={(e) => setDepthMInput(e.target.value)}
-                placeholder="0,04"
-                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono font-bold text-slate-900"
-              />
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Linha 2: Cotação 1 -> NF Cheia -> Cotação 2 -> +5% -> Informado ao Cliente */}

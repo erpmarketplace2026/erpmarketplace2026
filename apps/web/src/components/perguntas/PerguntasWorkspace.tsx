@@ -530,9 +530,9 @@ export function PerguntasWorkspace() {
         {/* ================================================================ */}
         {channel === "mercadolivre" && (
           <div className="space-y-4">
-            {/* Barra de Filtros + Progresso 1/N (estilo Central de Vendedores ML) */}
-            <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
+            {/* Barra de Filtros + Progresso em 1 única linha compacta */}
+            <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={mlSellerFilter}
                   onChange={(e) => setMlSellerFilter(e.target.value)}
@@ -550,7 +550,7 @@ export function PerguntasWorkspace() {
                   <button
                     type="button"
                     onClick={() => setMlStatusFilter("UNANSWERED")}
-                    className={`px-3 py-1 rounded-md text-xs font-bold ${
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${
                       mlStatusFilter === "UNANSWERED"
                         ? "bg-slate-900 text-white"
                         : "text-slate-600 hover:text-slate-900"
@@ -561,7 +561,7 @@ export function PerguntasWorkspace() {
                   <button
                     type="button"
                     onClick={() => setMlStatusFilter("ANSWERED")}
-                    className={`px-3 py-1 rounded-md text-xs font-bold ${
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${
                       mlStatusFilter === "ANSWERED"
                         ? "bg-slate-900 text-white"
                         : "text-slate-600 hover:text-slate-900"
@@ -583,7 +583,7 @@ export function PerguntasWorkspace() {
                   />
                   <Truck className="w-3.5 h-3.5" />
                   <span>
-                    Só Cotações de Frete / CEP ({mlData?.summary.totalFreightQuestions ?? 0})
+                    Só Frete / CEP ({mlData?.summary.totalFreightQuestions ?? 0})
                   </span>
                 </label>
 
@@ -602,7 +602,7 @@ export function PerguntasWorkspace() {
                       className="rounded border-slate-400 text-slate-800"
                     />
                     <span>
-                      Incluir antigas (&gt; 30d)
+                      Antigas &gt;30d
                       {!includeOldMl && (mlData?.summary.hiddenOldCount ?? 0) > 0
                         ? ` (${mlData?.summary.hiddenOldCount})`
                         : ""}
@@ -613,17 +613,16 @@ export function PerguntasWorkspace() {
 
               {/* Progresso da fila + Anterior / Seguinte */}
               {visibleMlQuestions.length > 0 && (
-                <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-2 min-w-[190px]">
-                    <div className="w-24 h-2 rounded-full bg-slate-200 overflow-hidden">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <div className="w-20 h-1.5 rounded-full bg-slate-200 overflow-hidden">
                       <div
                         className="h-full bg-sky-600 rounded-full transition-all"
                         style={{ width: `${progressPct}%` }}
                       />
                     </div>
-                    <span className="text-xs font-bold text-slate-700 whitespace-nowrap">
-                      {activeIdx + 1}/{visibleMlQuestions.length}{" "}
-                      {mlStatusFilter === "UNANSWERED" ? "a responder" : "perguntas"}
+                    <span className="text-xs font-bold text-slate-700 whitespace-nowrap font-mono">
+                      {activeIdx + 1}/{visibleMlQuestions.length}
                     </span>
                   </div>
 
@@ -632,7 +631,7 @@ export function PerguntasWorkspace() {
                       type="button"
                       disabled={activeIdx <= 0}
                       onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 disabled:opacity-40"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 disabled:opacity-40"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       <span>Anterior</span>
@@ -645,7 +644,7 @@ export function PerguntasWorkspace() {
                           Math.min(visibleMlQuestions.length - 1, i + 1)
                         )
                       }
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-40"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-40"
                     >
                       <span>Seguinte</span>
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -693,66 +692,239 @@ export function PerguntasWorkspace() {
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                {/* Coluna Esquerda: Pergunta + Cotação CEP + Respostas Rápidas + Envio */}
-                <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className="text-xs font-bold text-slate-600"
-                          title="Apelido público retornado pela API do Mercado Livre (a API oculta o nome completo antes da compra por LGPD)"
-                        >
-                          {activeQuestion.buyerNickname ||
-                            activeQuestion.buyerName ||
-                            "Comprador ML"}
+              <div className="grid grid-cols-1 xl:grid-cols-[310px_minmax(0,1fr)] gap-4 items-start">
+                {/* COLUNA ESQUERDA (INBOX ERP): Fila de Perguntas com scroll próprio */}
+                <aside className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden xl:sticky xl:top-4">
+                  <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wide text-slate-700">
+                        Fila de Perguntas
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-bold font-mono">
+                        {visibleMlQuestions.length}
+                      </span>
+                    </div>
+                    {(mlData?.summary.totalOverdue ?? 0) > 0 &&
+                      mlStatusFilter === "UNANSWERED" && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
+                          {mlData?.summary.totalOverdue} atrasadas
                         </span>
-                        <div className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/70 px-2 py-0.5">
-                          <User className="w-3 h-3 text-sky-700 shrink-0" />
-                          <input
-                            type="text"
-                            value={mlCustomBuyerName}
-                            onChange={(e) => handleMlBuyerNameChange(e.target.value)}
-                            placeholder="Nome p/ resposta (ex: Rafael)"
-                            title="Digite ou cole o nome do cliente (ex: 'Rafael' ou 'Rafael Soares'). Na resposta vai sempre só o 1º nome!"
-                            className="bg-transparent text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none w-44"
-                          />
-                          {effectiveMlFirstName && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-bold">
-                              → {effectiveMlFirstName}
+                      )}
+                  </div>
+
+                  <div className="max-h-[340px] xl:max-h-[calc(100vh-230px)] overflow-y-auto divide-y divide-slate-100">
+                    {visibleMlQuestions.map((q, idx) => {
+                      const isActive = idx === activeIdx;
+                      const qKey = q.buyerNickname
+                        ? `nick:${q.buyerNickname.toUpperCase()}`
+                        : q.buyerId
+                        ? `id:${q.buyerId}`
+                        : `q:${q.id}`;
+                      const known = knownBuyerNames[qKey];
+                      const displayBuyer =
+                        formatCustomerDisplayForSheet({
+                          realOrTypedName: known || q.buyerFirstName || null,
+                          nickname: q.buyerNickname || q.buyerName || null,
+                        }) || q.itemId;
+
+                      return (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => setActiveIdx(idx)}
+                          className={`w-full text-left px-3 py-2.5 transition-colors flex items-start gap-2.5 border-l-4 ${
+                            isActive
+                              ? "border-l-sky-600 bg-sky-50/80"
+                              : "border-l-transparent hover:bg-slate-50"
+                          }`}
+                        >
+                          {q.item.thumbnailUrl ? (
+                            <img
+                              src={q.item.thumbnailUrl}
+                              alt=""
+                              className="w-9 h-9 rounded-md border border-slate-200 object-cover shrink-0 mt-0.5"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-md border border-slate-200 bg-slate-100 shrink-0 mt-0.5" />
+                          )}
+
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[11px] font-bold text-slate-900 truncate">
+                                {displayBuyer}
+                              </span>
+                              <span
+                                className={`text-[10px] shrink-0 font-semibold ${
+                                  q.isOverdue ? "text-rose-600" : "text-slate-400"
+                                }`}
+                              >
+                                {formatRelativeTimePtBr(q.dateCreated)}
+                              </span>
+                            </div>
+
+                            <p className="text-[11px] text-slate-600 line-clamp-2 leading-snug">
+                              {q.text}
+                            </p>
+
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              {q.freightIntent.formattedCep && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[9px] font-bold font-mono">
+                                  CEP {q.freightIntent.formattedCep}
+                                </span>
+                              )}
+                              {q.item.sku && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-mono font-semibold">
+                                  SKU {q.item.sku}
+                                </span>
+                              )}
+                              {q.isOverdue && (
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full bg-rose-500 ml-auto"
+                                  title="Resposta atrasada"
+                                />
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </aside>
+
+                {/* COLUNA DIREITA (ÁREA DE ATENDIMENTO AMPLA): Faixa do Anúncio + Pergunta + Cotação + Resposta */}
+                <div className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
+                  {/* Faixa Compacta do Anúncio (topo do atendimento) */}
+                  <div className="px-5 py-3 bg-slate-50/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {activeQuestion.item.thumbnailUrl ? (
+                        <img
+                          src={activeQuestion.item.thumbnailUrl}
+                          alt={activeQuestion.item.title}
+                          className="w-12 h-12 rounded-lg border border-slate-200 object-cover shrink-0 bg-white"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-lg border border-slate-200 bg-slate-100 shrink-0" />
+                      )}
+
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                          {activeQuestion.item.sku && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-800 font-mono font-bold">
+                              SKU {activeQuestion.item.sku}
+                            </span>
+                          )}
+                          <span className="font-mono text-slate-500 font-semibold">
+                            {activeQuestion.item.itemId}
+                          </span>
+                          {activeQuestion.item.shippingModeLabel && (
+                            <span className="text-slate-500">
+                              • {activeQuestion.item.shippingModeLabel}
                             </span>
                           )}
                         </div>
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
-                          {activeQuestion.storeName}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px]">
-                        <span className="inline-flex items-center gap-1 text-slate-500">
-                          <Clock className="w-3.5 h-3.5" />
-                          {formatRelativeTimePtBr(activeQuestion.dateCreated)}
-                        </span>
-                        {activeQuestion.isOverdue && (
-                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold text-[10px]">
-                            Resposta atrasada
-                          </span>
-                        )}
-                        {activeQuestion.freightIntent.isFreightQuestion && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 font-bold text-[10px]">
-                            <Truck className="w-3 h-3" />
-                            Cotação de Frete
-                            {activeQuestion.freightIntent.formattedCep
-                              ? ` • CEP ${activeQuestion.freightIntent.formattedCep}`
-                              : ""}
-                          </span>
-                        )}
+                        <h3 className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                          {activeQuestion.item.title}
+                        </h3>
                       </div>
                     </div>
 
-                    <p className="text-base font-bold text-slate-950 leading-snug">
-                      {activeQuestion.text}
-                    </p>
+                    <div className="flex items-center gap-4 shrink-0">
+                      <div className="text-right">
+                        <div className="flex items-baseline justify-end gap-1.5">
+                          {activeQuestion.item.promoPriceRs !== null &&
+                            activeQuestion.item.basePriceRs !== null && (
+                              <span className="text-[11px] line-through text-slate-400 font-mono">
+                                {formatBRL(activeQuestion.item.basePriceRs)}
+                              </span>
+                            )}
+                          <strong className="font-mono text-base font-extrabold text-slate-950">
+                            {formatBRL(activeQuestion.item.activePriceRs)}
+                          </strong>
+                        </div>
+                        {activeQuestion.item.promoPriceRs !== null && (
+                          <span className="block text-[10px] font-bold text-emerald-700">
+                            Promoção ativa
+                          </span>
+                        )}
+                      </div>
+
+                      {activeQuestion.item.permalink && (
+                        <a
+                          href={activeQuestion.item.permalink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-sky-700 text-[11px] font-bold transition-colors"
+                        >
+                          <span>Abrir no ML</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
                   </div>
+
+                  {/* Corpo do Atendimento */}
+                  <div className="p-5 space-y-4">
+                    {/* Cabeçalho do Comprador + Pergunta */}
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className="text-xs font-extrabold text-slate-700 font-mono"
+                            title="Apelido público retornado pela API do Mercado Livre (a API oculta o nome completo antes da compra por LGPD)"
+                          >
+                            {activeQuestion.buyerNickname ||
+                              activeQuestion.buyerName ||
+                              "Comprador ML"}
+                          </span>
+                          <div className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/70 px-2 py-0.5">
+                            <User className="w-3 h-3 text-sky-700 shrink-0" />
+                            <input
+                              type="text"
+                              value={mlCustomBuyerName}
+                              onChange={(e) => handleMlBuyerNameChange(e.target.value)}
+                              placeholder="Nome p/ resposta (ex: Rafael)"
+                              title="Digite ou cole o nome do cliente (ex: 'Rafael' ou 'Rafael Soares'). Na resposta vai sempre só o 1º nome!"
+                              className="bg-transparent text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none w-44"
+                            />
+                            {effectiveMlFirstName && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-bold">
+                                → {effectiveMlFirstName}
+                              </span>
+                            )}
+                          </div>
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                            {activeQuestion.storeName}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <span className="inline-flex items-center gap-1 text-slate-500">
+                            <Clock className="w-3.5 h-3.5" />
+                            {formatRelativeTimePtBr(activeQuestion.dateCreated)}
+                          </span>
+                          {activeQuestion.isOverdue && (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold text-[10px]">
+                              Resposta atrasada
+                            </span>
+                          )}
+                          {activeQuestion.freightIntent.isFreightQuestion && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 font-bold text-[10px]">
+                              <Truck className="w-3 h-3" />
+                              Cotação de Frete
+                              {activeQuestion.freightIntent.formattedCep
+                                ? ` • CEP ${activeQuestion.freightIntent.formattedCep}`
+                                : ""}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl bg-slate-50/90 border border-slate-200/80 px-4 py-3">
+                        <p className="text-[15px] font-bold text-slate-950 leading-snug">
+                          {activeQuestion.text}
+                        </p>
+                      </div>
+                    </div>
 
                   {/* Cotador / Gerador de Resposta de Frete (sempre pronto para CEP) */}
                   <FreightQuoteBuilderCard
@@ -997,128 +1169,6 @@ export function PerguntasWorkspace() {
                       </div>
                     </div>
                   </div>
-                </div>
-
-                {/* Coluna Direita: Contexto do Anúncio (estilo Central de Vendedores ML) */}
-                <div className="lg:col-span-4 space-y-3">
-                  <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-3">
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span className="font-mono font-bold text-slate-700">
-                        Anúncio n.º {activeQuestion.item.itemId}
-                      </span>
-                      {activeQuestion.item.permalink && (
-                        <a
-                          href={activeQuestion.item.permalink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-sky-700 hover:underline font-semibold"
-                        >
-                          <span>Abrir no ML</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                    </div>
-
-                    <div className="flex items-start gap-3">
-                      {activeQuestion.item.thumbnailUrl ? (
-                        <img
-                          src={activeQuestion.item.thumbnailUrl}
-                          alt={activeQuestion.item.title}
-                          className="w-16 h-16 rounded-lg border border-slate-200 object-cover shrink-0"
-                        />
-                      ) : (
-                        <div className="w-16 h-16 rounded-lg border border-slate-200 bg-slate-100 shrink-0" />
-                      )}
-                      <div className="min-w-0 space-y-1">
-                        {activeQuestion.item.sku && (
-                          <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-bold">
-                            SKU {activeQuestion.item.sku}
-                          </span>
-                        )}
-                        <h3 className="text-xs font-bold text-slate-900 leading-snug">
-                          {activeQuestion.item.title}
-                        </h3>
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-500">Preço vigente</span>
-                        <strong className="font-mono text-sm text-slate-950">
-                          {formatBRL(activeQuestion.item.activePriceRs)}
-                        </strong>
-                      </div>
-                      {activeQuestion.item.promoPriceRs !== null &&
-                        activeQuestion.item.basePriceRs !== null && (
-                          <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-emerald-700 font-semibold">
-                              Promoção ativa
-                            </span>
-                            <span className="line-through text-slate-400 font-mono">
-                              {formatBRL(activeQuestion.item.basePriceRs)}
-                            </span>
-                          </div>
-                        )}
-                      {activeQuestion.item.shippingModeLabel && (
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-slate-500">Envio</span>
-                          <span className="font-semibold text-slate-700">
-                            {activeQuestion.item.shippingModeLabel}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Fila Compacta de Perguntas */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs space-y-2">
-                    <span className="text-[11px] font-bold uppercase text-slate-500 block">
-                      Fila ({visibleMlQuestions.length})
-                    </span>
-                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
-                      {visibleMlQuestions.map((q, idx) => (
-                        <button
-                          key={q.id}
-                          type="button"
-                          onClick={() => setActiveIdx(idx)}
-                          className={`w-full text-left p-2 rounded-lg transition-colors space-y-0.5 ${
-                            idx === activeIdx
-                              ? "bg-sky-50 border border-sky-200"
-                              : "hover:bg-slate-50"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1 text-[10px]">
-                            <span className="font-bold text-slate-700 truncate">
-                              {(() => {
-                                const qKey = q.buyerNickname
-                                  ? `nick:${q.buyerNickname.toUpperCase()}`
-                                  : q.buyerId
-                                  ? `id:${q.buyerId}`
-                                  : `q:${q.id}`;
-                                const known = knownBuyerNames[qKey];
-                                return (
-                                  formatCustomerDisplayForSheet({
-                                    realOrTypedName: known || q.buyerFirstName || null,
-                                    nickname: q.buyerNickname || q.buyerName || null,
-                                  }) || q.itemId
-                                );
-                              })()}
-                            </span>
-                            <span className="text-slate-400 shrink-0">
-                              {formatRelativeTimePtBr(q.dateCreated)}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-800 line-clamp-2">
-                            {q.text}
-                          </p>
-                          {q.freightIntent.formattedCep && (
-                            <span className="inline-block px-1.5 py-0.2 rounded bg-sky-100 text-sky-800 text-[9px] font-bold font-mono">
-                              CEP {q.freightIntent.formattedCep}
-                            </span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 </div>
               </div>
