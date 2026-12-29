@@ -763,11 +763,12 @@ const recentItemWebhookSync = new Map<string, number>();
 export async function syncMercadoLivreItemBySeller(params: {
   sellerId: string;
   mlbId: string;
+  force?: boolean;
 }): Promise<WebhookSyncOutcome> {
   const cleanMlb = params.mlbId.trim().toUpperCase();
   const cooldownKey = `${params.sellerId}:${cleanMlb}`;
   const lastSyncMs = recentItemWebhookSync.get(cooldownKey) ?? 0;
-  if (Date.now() - lastSyncMs < ITEM_WEBHOOK_COOLDOWN_MS) {
+  if (!params.force && Date.now() - lastSyncMs < ITEM_WEBHOOK_COOLDOWN_MS) {
     return {
       synced: false,
       reason: "item_cooldown_skipped",

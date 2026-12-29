@@ -99,7 +99,7 @@ export function parseMlWebhookTarget(payload: MlWebhookPayload): ParsedMlWebhook
     return { kind: "shipment", shipmentId, sellerId };
   }
 
-  if (topic === "items") {
+  if (topic === "items" || topic === "items_prices") {
     const match = resource.match(/^\/?items\/(ML[A-Z]\d+)(?:\/.*)?$/i);
     if (!match) {
       return { kind: "ignored", reason: "invalid_item_resource", topic };
