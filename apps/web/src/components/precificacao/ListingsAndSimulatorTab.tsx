@@ -250,7 +250,9 @@ export function ListingsAndSimulatorTab({
         {/* Preço Vigente (Promo padrão) */}
         <td className="px-3 py-2.5 align-top whitespace-nowrap text-right">
           <div className="text-xs font-bold text-slate-900 font-mono">
-            {formatCurrencyPtBr(row.selectedPriceRs)}
+            {formatCurrencyPtBr(
+              row.hasActivePromotion ? row.activePriceRs : row.selectedPriceRs
+            )}
           </div>
           {row.hasActivePromotion && (
             <div className="flex flex-col items-end gap-0.5 mt-0.5">
@@ -261,6 +263,11 @@ export function ListingsAndSimulatorTab({
               <span className="text-[10px] text-slate-400 line-through font-mono">
                 {formatCurrencyPtBr(row.baseFullPriceRs)}
               </span>
+              {row.selectedPriceMode === "base_full" && (
+                <span className="text-[9px] font-semibold text-amber-700">
+                  Simulando cheio
+                </span>
+              )}
             </div>
           )}
         </td>

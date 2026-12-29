@@ -86,6 +86,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Garante que overrides antigos salvos como "base_full" (quando ainda não havia campanha)
+    // voltem automaticamente para "active_promo" ao atualizar o anúncio sob demanda.
+    if (auth.organizationId) {
+      await admin
+        .from("pricing_listing_overrides")
+        .update({ preferred_price_mode: "active_promo" })
+        .eq("organization_id", auth.organizationId)
+        .eq("platform", "mercadolivre")
+        .eq("external_item_id", mlbId.toUpperCase())
+        .eq("preferred_price_mode", "base_full");
+    }
+
     return NextResponse.json({
       success: true,
       mlbId: mlbId.toUpperCase(),

@@ -297,7 +297,7 @@ export function ListingSimulationDrawer({
 
     setMode("price_to_margin");
     setSelectedProfileId(fallbackProfileId);
-    setPriceMode(listing.selectedPriceMode);
+    setPriceMode(listing.hasActivePromotion ? listing.selectedPriceMode : "active_promo");
     setPriceInput(listing.selectedPriceRs);
     setTargetMarginInput(
       listing.calculation.status === "ok" &&
@@ -759,7 +759,7 @@ export function ListingSimulationDrawer({
         ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
         defaultProfileId: selectedProfileId || null,
         manualRebateRs: rebateInput || "0",
-        preferredPriceMode: priceMode,
+        preferredPriceMode: listing.hasActivePromotion ? priceMode : "active_promo",
       });
       setCostOrigin("manual");
       setIpiOrigin("manual");
