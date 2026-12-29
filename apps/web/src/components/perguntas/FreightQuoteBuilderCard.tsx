@@ -15,9 +15,13 @@ import {
   buildFreightAnswerText,
   calculateTwoStepFreightQuote,
   CARRIER_PRESETS,
+  extractDefaultQuoteProductLabel,
   formatCep,
   formatCurrencyValuePtBr,
+  formatFreightProductPhrase,
+  formatModuleQuantityParts,
   formatStateUfFull,
+  normalizeModuleQuantity,
   parsePtBrMoney,
   type CepAddressInfo,
 } from "@/lib/perguntas/cep-and-freight";
@@ -26,9 +30,21 @@ import {
   apiSaveFreightQuote,
 } from "@/lib/perguntas/perguntas-client";
 
+export interface FreightQuoteDraftSnapshot {
+  quantity: number;
+  productLabel: string;
+  cep: string;
+  uf: string | null;
+  city: string | null;
+  freightPriceRs: number;
+  deliveryBusinessDays: string;
+  quoteCode: string | null;
+}
+
 interface FreightQuoteBuilderCardProps {
   channel?: "mercadolivre" | "shopee" | "manual";
   initialCep?: string | null;
+  initialQuantity?: number | null;
   buyerName?: string | null;
   buyerFirstName?: string | null;
   defaultProductLabel?: string;
@@ -38,12 +54,14 @@ interface FreightQuoteBuilderCardProps {
   erpWeightGrams?: number | null;
   erpDimensionsLabel?: string | null;
   onApplyAnswerText: (generatedText: string) => void;
+  onDraftChange?: (draft: FreightQuoteDraftSnapshot) => void;
   onQuoteSaved?: () => void;
 }
 
 export function FreightQuoteBuilderCard({
   channel = "mercadolivre",
   initialCep,
+  initialQuantity,
   buyerName,
   buyerFirstName,
   defaultProductLabel = "",
@@ -53,6 +71,7 @@ export function FreightQuoteBuilderCard({
   erpWeightGrams,
   erpDimensionsLabel,
   onApplyAnswerText,
+  onDraftChange,
   onQuoteSaved,
 }: FreightQuoteBuilderCardProps) {
   const [carrierName, setCarrierName] = useState<string>(CARRIER_PRESETS[0]);
@@ -61,7 +80,12 @@ export function FreightQuoteBuilderCard({
   const [lookingUpCep, setLookingUpCep] = useState<boolean>(false);
   const [cepError, setCepError] = useState<string | null>(null);
 
-  const [productLabel, setProductLabel] = useState<string>(defaultProductLabel);
+  const [quantityInput, setQuantityInput] = useState<string>(
+    String(normalizeModuleQuantity(initialQuantity))
+  );
+  const [productLabel, setProductLabel] = useState<string>(
+    extractDefaultQuoteProductLabel(defaultProductLabel)
+  );
   const [productInvoiceInput, setProductInvoiceInput] = useState<string>(
     listingPriceRs != null && listingPriceRs > 0
       ? formatCurrencyValuePtBr(listingPriceRs)
@@ -108,7 +132,8 @@ export function FreightQuoteBuilderCard({
   useEffect(() => {
     const formatted = initialCep ? formatCep(initialCep) : "";
     setCepInput(formatted);
-    setProductLabel(defaultProductLabel);
+    setQuantityInput(String(normalizeModuleQuantity(initialQuantity)));
+    setProductLabel(extractDefaultQuoteProductLabel(defaultProductLabel));
     setProductInvoiceInput(
       listingPriceRs != null && listingPriceRs > 0
         ? formatCurrencyValuePtBr(listingPriceRs)
@@ -126,7 +151,7 @@ export function FreightQuoteBuilderCard({
     if (initialCep && initialCep.replace(/\D/g, "").length === 8) {
       void lookupCep(initialCep);
     }
-  }, [initialCep, defaultProductLabel, listingPriceRs, questionId]);
+  }, [initialCep, initialQuantity, defaultProductLabel, listingPriceRs, questionId]);
 
   const calc = useMemo(
     () =>
@@ -147,11 +172,40 @@ export function FreightQuoteBuilderCard({
   }, [informedOverride, calc.suggestedInformedAmount]);
 
   const activeQuoteCode = (quote2Code.trim() || quote1Code.trim() || "").toUpperCase();
+  const quantityParts = useMemo(
+    () => formatModuleQuantityParts(quantityInput),
+    [quantityInput]
+  );
+
+  useEffect(() => {
+    onDraftChange?.({
+      quantity: quantityParts.quantity,
+      productLabel: productLabel.trim() || extractDefaultQuoteProductLabel(defaultProductLabel),
+      cep: cepInput,
+      uf: address?.uf ?? null,
+      city: address?.city ?? null,
+      freightPriceRs: effectiveInformedAmount,
+      deliveryBusinessDays: deliveryDays || "07",
+      quoteCode: activeQuoteCode || null,
+    });
+  }, [
+    onDraftChange,
+    quantityParts.quantity,
+    productLabel,
+    defaultProductLabel,
+    cepInput,
+    address?.uf,
+    address?.city,
+    effectiveInformedAmount,
+    deliveryDays,
+    activeQuoteCode,
+  ]);
 
   const buildAnswer = () => {
     return buildFreightAnswerText({
       buyerFirstName,
-      productLabel: productLabel || defaultProductLabel || "este produto",
+      quantity: quantityParts.quantity,
+      productLabel: productLabel || extractDefaultQuoteProductLabel(defaultProductLabel) || "este produto",
       cep: cepInput,
       uf: address?.uf ?? null,
       city: address?.city ?? null,
@@ -179,7 +233,10 @@ export function FreightQuoteBuilderCard({
         channel,
         carrierName: carrierName || "Translovato",
         customerName: buyerName || buyerFirstName || null,
-        kitLabel: productLabel.trim() || defaultProductLabel || "Produto",
+        kitLabel: formatFreightProductPhrase(
+          quantityParts.quantity,
+          productLabel.trim() || extractDefaultQuoteProductLabel(defaultProductLabel) || "Produto"
+        ),
         cep: cleanCep,
         city: address?.city ?? null,
         stateUf: address?.uf ? formatStateUfFull(address.uf) : null,
@@ -263,9 +320,9 @@ export function FreightQuoteBuilderCard({
         </div>
       )}
 
-      {/* Linha 1: Transportadora, CEP, Kit/Produto, Valor do Anúncio */}
-      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
-        <div className="col-span-2 sm:col-span-2">
+      {/* Linha 1: Transportadora, CEP, Qtd, Kit/Produto, Valor do Anúncio */}
+      <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
+        <div className="col-span-2 sm:col-span-3">
           <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
             Transportadora
           </label>
@@ -282,7 +339,7 @@ export function FreightQuoteBuilderCard({
           </select>
         </div>
 
-        <div>
+        <div className="col-span-1 sm:col-span-2">
           <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
             CEP Destino
           </label>
@@ -312,20 +369,34 @@ export function FreightQuoteBuilderCard({
           )}
         </div>
 
-        <div className="col-span-2">
+        <div className="col-span-1 sm:col-span-2">
           <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-            KIT / Produto na Resposta
+            Qtd ({quantityParts.unitLabel})
+          </label>
+          <input
+            type="number"
+            min={1}
+            max={999}
+            value={quantityInput}
+            onChange={(e) => setQuantityInput(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
+          />
+        </div>
+
+        <div className="col-span-2 sm:col-span-3">
+          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+            Produto / Potência na Resposta
           </label>
           <input
             type="text"
             value={productLabel}
             onChange={(e) => setProductLabel(e.target.value)}
-            placeholder="Ex: 01 placa / 04 módulos 600W"
+            placeholder="Ex: 600W"
             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
           />
         </div>
 
-        <div>
+        <div className="col-span-2 sm:col-span-2">
           <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
             Valor Anúncio (R$)
           </label>

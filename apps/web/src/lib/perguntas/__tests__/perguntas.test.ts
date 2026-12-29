@@ -4,10 +4,13 @@ import {
   buildFreightAnswerText,
   buildFreightQuotesCsv,
   calculateTwoStepFreightQuote,
+  DEFAULT_QUICK_REPLY_TEMPLATES,
   detectFreightIntent,
   extractBuyerFirstName,
   extractCepFromQuestionText,
+  extractDefaultQuoteProductLabel,
   formatStateUfFull,
+  getGreetingByBrazilHour,
   interpolateQuickReplyTemplate,
 } from "../cep-and-freight";
 
@@ -29,33 +32,83 @@ test("Perguntas: detecta CEP em múltiplos formatos e intenção de frete (caso 
   assert.equal(extractCepFromQuestionText("Meu telefone é 11999887766"), null);
 });
 
-test("Perguntas: monta resposta padrão de cotação de frete da transportadora e interpola templates", () => {
-  const firstName = extractBuyerFirstName("Wanderson Borges Ataides");
-  assert.equal(firstName, "Wanderson");
+test("Perguntas: monta resposta completa de cotação de frete com singular/plural, horário e interpola templates", () => {
+  const firstName = extractBuyerFirstName("Fernando Silva");
+  assert.equal(firstName, "Fernando");
 
-  const answer = buildFreightAnswerText({
+  // Saudação automática por horário de Brasília (UTC-3)
+  assert.equal(getGreetingByBrazilHour(new Date("2026-12-29T12:00:00Z")), "Bom dia"); // 09:00 BRT
+  assert.equal(getGreetingByBrazilHour(new Date("2026-12-29T18:00:00Z")), "Boa tarde"); // 15:00 BRT
+  assert.equal(getGreetingByBrazilHour(new Date("2026-12-29T23:00:00Z")), "Boa noite"); // 20:00 BRT
+
+  // Extração inteligente de potência solar do título do anúncio
+  assert.equal(
+    extractDefaultQuoteProductLabel("Placa Solar Fotovoltaica 600W Monocristalino"),
+    "600W"
+  );
+  assert.equal(extractDefaultQuoteProductLabel("Central WKX90"), "Central WKX90");
+
+  // Singular: 01 módulo
+  const answerSingular = buildFreightAnswerText({
     greeting: "Bom dia",
     buyerFirstName: firstName,
-    productLabel: "04 módulos 600W",
-    cep: "21540830",
-    uf: "RJ",
-    city: "Rio de Janeiro",
-    freightPriceRs: "401,00",
-    deliveryBusinessDays: "7",
+    quantity: 1,
+    productLabel: "600W",
+    cep: "75115660",
+    uf: "GO",
+    city: "Anapolis",
+    freightPriceRs: "710,00",
+    deliveryBusinessDays: "6",
     quoteCode: "B11A70D18A",
   });
 
-  assert.equal(
-    answer,
-    "Bom dia Wanderson! O valor do frete de 04 módulos 600W para o CEP 21540-830 (RJ - Rio de Janeiro) é de R$ 401,00, com previsão de entrega de 07 dias úteis após o pagamento do frete. Cotação B11A70D18A."
+  assert.ok(
+    answerSingular.startsWith(
+      "Bom dia Fernando! O valor do frete de 01 módulo 600W para o CEP 75115-660 (ANAPOLIS - GO) é de R$ 710,00, com previsão de entrega de 06 dias úteis após o pagamento do frete. Cotação B11A70D18A\n"
+    )
+  );
+  assert.ok(answerSingular.includes("www.mercadolivre.com.br/pagina/segonline"));
+  assert.ok(answerSingular.includes("Agradecemos o contato e permanecemos à disposição. Grande abraço!"));
+
+  // Plural: 04 módulos
+  const answerPlural = buildFreightAnswerText({
+    greeting: "Boa noite",
+    buyerFirstName: "Wanderson",
+    quantity: 4,
+    productLabel: "600W",
+    cep: "21540830",
+    uf: "RJ",
+    city: "Rio de Janeiro",
+    freightPriceRs: 401,
+    deliveryBusinessDays: 7,
+    quoteCode: "B11A70D18A",
+  });
+  assert.ok(
+    answerPlural.startsWith(
+      "Boa noite Wanderson! O valor do frete de 04 módulos 600W para o CEP 21540-830 (RIO DE JANEIRO - RJ) é de R$ 401,00, com previsão de entrega de 07 dias úteis após o pagamento do frete. Cotação B11A70D18A\n"
+    )
   );
 
-  const tpl = interpolateQuickReplyTemplate(
-    "{saudacao} {nome}! Informe seu CEP para cotarmos {produto}.",
-    { buyerFirstName: "Carlos", productLabel: "Central WKX90" }
+  // Template padrão "Frete Cotado (Transportadora)" interpola todos os campos
+  const freightTemplate = DEFAULT_QUICK_REPLY_TEMPLATES.find((t) => t.id === "tpl-frete-cotado")!;
+  const interpolated = interpolateQuickReplyTemplate(freightTemplate.body, {
+    greeting: "Boa tarde",
+    buyerFirstName: "Fernando",
+    quantity: 2,
+    productLabel: "600W",
+    cep: "75115660",
+    city: "Anápolis",
+    uf: "GO",
+    freightPriceRs: 710,
+    deliveryBusinessDays: 6,
+    quoteCode: "XYZ123",
+  });
+  assert.ok(
+    interpolated.startsWith(
+      "Boa tarde Fernando! O valor do frete de 02 módulos 600W para o CEP 75115-660 (ANÁPOLIS - GO) é de R$ 710,00, com previsão de entrega de 06 dias úteis após o pagamento do frete. Cotação XYZ123\n"
+    )
   );
-  assert.ok(tpl.includes("Carlos!"));
-  assert.ok(tpl.includes("Central WKX90"));
+  assert.ok(interpolated.includes("www.mercadolivre.com.br/pagina/segonline"));
 });
 
 test("Perguntas: calcula cotação em 2 etapas (NF cheia + 5% + arredondamento) e gera CSV exato da planilha", () => {

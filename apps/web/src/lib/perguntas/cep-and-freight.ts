@@ -67,13 +67,23 @@ export interface QuickReplyTemplate {
   isDefault?: boolean;
 }
 
+export const FREIGHT_QUOTE_TEMPLATE_FOOTER = [
+  "Aguardamos o seu pedido! Destacamos que, ao comprar conosco, você conta com o diferencial de ter acesso à nossa assistência técnica — muito elogiada e sempre pronta para ajudar caso precise. Além disso, todos os nossos produtos são originais, novos e acompanham nota fiscal.",
+  "Atenção ao frete: enviamos por transportadora homologada com seguro total contra quebras. Nosso frete é diferenciado porque os painéis vão em embalagem reforçada de segurança. Evite dores de cabeça com trincas invisíveis no transporte!",
+  "Gostou da cotação? Se encontrou um valor menor, nos avise. Se o concorrente emitir NF e garantia igual à nossa, tentaremos cobrir.",
+  "Cobrimos orçamentos? Nem sempre, pois não economizamos na procedência e segurança do seu sistema solar.",
+  "Se desejar acompanhar nossos novos produtos e promoções, basta clicar em Seguir em nossa página do Mercado Livre. Seu apoio é muito importante para nós!",
+  "www.mercadolivre.com.br/pagina/segonline",
+  "Agradecemos o contato e permanecemos à disposição. Grande abraço!",
+].join("\n");
+
 export const DEFAULT_QUICK_REPLY_TEMPLATES: QuickReplyTemplate[] = [
   {
     id: "tpl-frete-cotado",
     title: "Frete Cotado (Transportadora)",
     category: "frete",
     isDefault: true,
-    body: "{saudacao} {nome}! O valor do frete de {produto} para o CEP {cep} ({uf} - {cidade}) é de R$ {valor_frete}, com previsão de entrega de {prazo} dias úteis após o pagamento do frete.{cotacao_sufixo}",
+    body: `{saudacao} {nome}! O valor do frete de {quantidade} {modulo_ou_modulos} {produto} para o CEP {cep} ({cidade} - {uf}) é de R$ {valor_frete}, com previsão de entrega de {prazo} dias úteis após o pagamento do frete.{cotacao_sufixo}\n${FREIGHT_QUOTE_TEMPLATE_FOOTER}`,
   },
   {
     id: "tpl-pedir-cep",
@@ -204,8 +214,66 @@ export function formatCurrencyValuePtBr(raw: string | number): string {
   });
 }
 
+export function normalizeModuleQuantity(raw?: number | string | null): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 1) {
+    return Math.min(999, Math.floor(raw));
+  }
+  const digits = String(raw ?? "").replace(/\D/g, "");
+  const parsed = Number(digits);
+  if (Number.isInteger(parsed) && parsed >= 1) {
+    return Math.min(999, parsed);
+  }
+  return 1;
+}
+
+export function formatModuleQuantityParts(raw?: number | string | null): {
+  quantity: number;
+  paddedQuantity: string;
+  unitLabel: "módulo" | "módulos";
+} {
+  const quantity = normalizeModuleQuantity(raw);
+  return {
+    quantity,
+    paddedQuantity: String(quantity).padStart(2, "0"),
+    unitLabel: quantity === 1 ? "módulo" : "módulos",
+  };
+}
+
+/**
+ * Extrai a potência (ex: "600W") quando o título do anúncio é de módulo/painel solar,
+ * evitando repetição como "01 módulo Placa Solar 600W Monocristalino...".
+ */
+export function extractDefaultQuoteProductLabel(listingTitle?: string | null): string {
+  const clean = (listingTitle ?? "").trim();
+  if (!clean) return "";
+  const isSolarModule = /(?:placa|painel|m[óo]dulo|solar|fotovoltaic)/i.test(clean);
+  const powerMatch = clean.match(/\b(\d{2,4})\s*w\b/i);
+  if (isSolarModule && powerMatch) {
+    return `${powerMatch[1]}W`;
+  }
+  return clean;
+}
+
+export function formatFreightProductPhrase(
+  quantityRaw: number | string | null | undefined,
+  productLabel?: string | null
+): string {
+  const cleanProduct = (productLabel ?? "").trim();
+  const { paddedQuantity, unitLabel } = formatModuleQuantityParts(quantityRaw);
+
+  if (!cleanProduct) {
+    return `${paddedQuantity} ${unitLabel}`;
+  }
+  // Se o operador já digitou quantidade + unidade manualmente (ex: "04 módulos 600W"), evita duplicar
+  if (/^\d{1,3}\s+(?:m[óo]dulos?|placas?|unidades?|unid\.?|kits?)\b/i.test(cleanProduct)) {
+    return cleanProduct;
+  }
+  return `${paddedQuantity} ${unitLabel} ${cleanProduct}`;
+}
+
 export function buildFreightAnswerText(params: {
   buyerFirstName?: string | null;
+  quantity?: number | string | null;
   productLabel: string;
   cep: string;
   uf?: string | null;
@@ -219,62 +287,76 @@ export function buildFreightAnswerText(params: {
   const namePart = params.buyerFirstName?.trim()
     ? ` ${params.buyerFirstName.trim()}`
     : "";
+  const productPhrase = formatFreightProductPhrase(params.quantity, params.productLabel);
   const formattedCep = formatCep(params.cep);
   const locationPart =
-    params.uf && params.city
-      ? ` (${params.uf.toUpperCase()} - ${params.city})`
+    params.city && params.uf
+      ? ` (${params.city.trim().toUpperCase()} - ${params.uf.trim().toUpperCase()})`
       : params.city
-      ? ` (${params.city})`
+      ? ` (${params.city.trim().toUpperCase()})`
+      : params.uf
+      ? ` (${params.uf.trim().toUpperCase()})`
       : "";
   const priceStr = formatCurrencyValuePtBr(params.freightPriceRs);
   const daysRaw = String(params.deliveryBusinessDays || "").replace(/\D/g, "");
   const daysPadded = daysRaw ? daysRaw.padStart(2, "0") : "07";
   const quoteSuffix = params.quoteCode?.trim()
-    ? ` Cotação ${params.quoteCode.trim().toUpperCase()}.`
+    ? ` Cotação ${params.quoteCode.trim().toUpperCase()}`
     : "";
 
-  return `${greeting}${namePart}! O valor do frete de ${params.productLabel.trim()} para o CEP ${formattedCep}${locationPart} é de R$ ${priceStr}, com previsão de entrega de ${daysPadded} dias úteis após o pagamento do frete.${quoteSuffix}`;
+  const headerLine = `${greeting}${namePart}! O valor do frete de ${productPhrase} para o CEP ${formattedCep}${locationPart} é de R$ ${priceStr}, com previsão de entrega de ${daysPadded} dias úteis após o pagamento do frete.${quoteSuffix}`;
+  return `${headerLine}\n${FREIGHT_QUOTE_TEMPLATE_FOOTER}`;
 }
 
 export function interpolateQuickReplyTemplate(
   templateBody: string,
   vars: {
     buyerFirstName?: string | null;
+    quantity?: number | string | null;
     productLabel?: string | null;
     cep?: string | null;
     uf?: string | null;
     city?: string | null;
-    freightPriceRs?: string | null;
-    deliveryBusinessDays?: string | null;
+    freightPriceRs?: string | number | null;
+    deliveryBusinessDays?: string | number | null;
     quoteCode?: string | null;
+    greeting?: string;
   }
 ): string {
-  const greeting = getGreetingByBrazilHour();
+  const greeting = vars.greeting || getGreetingByBrazilHour();
   const firstName = vars.buyerFirstName?.trim() || "";
+  const { paddedQuantity, unitLabel } = formatModuleQuantityParts(vars.quantity);
   const formattedCep = vars.cep ? formatCep(vars.cep) : "[CEP]";
-  const quoteSuffix = vars.quoteCode?.trim()
-    ? ` Cotação ${vars.quoteCode.trim().toUpperCase()}.`
-    : "";
+  const cleanQuoteCode = vars.quoteCode?.trim().toUpperCase() || "";
+  const quoteSuffix = cleanQuoteCode ? ` Cotação ${cleanQuoteCode}` : "";
+  const hasPrice =
+    vars.freightPriceRs !== null &&
+    vars.freightPriceRs !== undefined &&
+    String(vars.freightPriceRs).trim() !== "" &&
+    parsePtBrMoney(vars.freightPriceRs) > 0;
+  const daysRaw =
+    vars.deliveryBusinessDays !== null && vars.deliveryBusinessDays !== undefined
+      ? String(vars.deliveryBusinessDays).replace(/\D/g, "")
+      : "";
 
   return templateBody
     .replace(/\{saudacao\}/g, greeting)
     .replace(/\{nome\}/g, firstName)
-    .replace(/\s+!/g, "!")
+    .replace(/ +!/g, "!")
+    .replace(/\{quantidade\}/g, paddedQuantity)
+    .replace(/\{modulo_ou_modulos\}/g, unitLabel)
     .replace(/\{produto\}/g, vars.productLabel?.trim() || "este produto")
     .replace(/\{cep\}/g, formattedCep)
-    .replace(/\{uf\}/g, vars.uf?.toUpperCase() || "UF")
-    .replace(/\{cidade\}/g, vars.city || "Cidade")
+    .replace(/\{uf\}/g, vars.uf?.trim().toUpperCase() || "UF")
+    .replace(/\{cidade\}/g, vars.city?.trim().toUpperCase() || "CIDADE")
     .replace(
       /\{valor_frete\}/g,
-      vars.freightPriceRs ? formatCurrencyValuePtBr(vars.freightPriceRs) : "0,00"
+      hasPrice ? formatCurrencyValuePtBr(vars.freightPriceRs!) : "0,00"
     )
-    .replace(
-      /\{prazo\}/g,
-      vars.deliveryBusinessDays
-        ? String(vars.deliveryBusinessDays).replace(/\D/g, "").padStart(2, "0")
-        : "07"
-    )
-    .replace(/\{cotacao_sufixo\}/g, quoteSuffix);
+    .replace(/\{prazo\}/g, daysRaw ? daysRaw.padStart(2, "0") : "07")
+    .replace(/\{cotacao\}/g, cleanQuoteCode)
+    .replace(/\{cotacao_sufixo\}/g, quoteSuffix)
+    .replace(/ {2,}/g, " ");
 }
 
 export const CARRIER_PRESETS = [

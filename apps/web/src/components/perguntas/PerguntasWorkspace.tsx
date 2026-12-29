@@ -14,15 +14,18 @@ import {
   Hash,
   Loader2,
   MessageSquare,
+  Pencil,
   Plus,
   RefreshCw,
   Send,
   ShoppingBag,
+  Trash2,
   Truck,
 } from "lucide-react";
 import { Header } from "@/components/layout/Header";
 import {
   DEFAULT_QUICK_REPLY_TEMPLATES,
+  extractDefaultQuoteProductLabel,
   interpolateQuickReplyTemplate,
   type QuickReplyTemplate,
 } from "@/lib/perguntas/cep-and-freight";
@@ -34,7 +37,10 @@ import {
   type MlQuestionsResponseDto,
   type ShopeeQuestionsResponseDto,
 } from "@/lib/perguntas/perguntas-client";
-import { FreightQuoteBuilderCard } from "./FreightQuoteBuilderCard";
+import {
+  FreightQuoteBuilderCard,
+  type FreightQuoteDraftSnapshot,
+} from "./FreightQuoteBuilderCard";
 import { FreightQuotesSheetTab } from "./FreightQuotesSheetTab";
 
 type ChannelTab = "mercadolivre" | "shopee" | "planilha";
@@ -93,8 +99,14 @@ export function PerguntasWorkspace() {
   // Respostas rápidas (padrão + personalizadas salvas localmente)
   const [customTemplates, setCustomTemplates] = useState<QuickReplyTemplate[]>([]);
   const [addingTemplate, setAddingTemplate] = useState<boolean>(false);
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const [newTplTitle, setNewTplTitle] = useState<string>("");
   const [newTplBody, setNewTplBody] = useState<string>("");
+
+  // Rascunho ao vivo da cotação (para preencher templates rápidos automaticamente)
+  const [mlFreightDraft, setMlFreightDraft] = useState<FreightQuoteDraftSnapshot | null>(null);
+  const [shopeeFreightDraft, setShopeeFreightDraft] =
+    useState<FreightQuoteDraftSnapshot | null>(null);
 
   useEffect(() => {
     try {
@@ -173,21 +185,68 @@ export function PerguntasWorkspace() {
     setConfirmSendOpen(false);
   }, [activeQuestion?.id, activeQuestion?.answerText]);
 
-  const handleSaveCustomTemplate = () => {
-    if (!newTplTitle.trim() || !newTplBody.trim()) return;
-    const next: QuickReplyTemplate = {
-      id: `custom-${Date.now()}`,
-      title: newTplTitle.trim(),
-      category: "geral",
-      body: newTplBody.trim(),
-    };
-    const updated = [...customTemplates, next];
+  const persistCustomTemplates = useCallback((updated: QuickReplyTemplate[]) => {
     setCustomTemplates(updated);
     try {
       window.localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(updated));
     } catch {
-      // Ignora
+      // Ignora erro de storage
     }
+  }, []);
+
+  const handleSaveCustomTemplate = () => {
+    const cleanTitle = newTplTitle.trim();
+    const cleanBody = newTplBody.trim();
+    if (!cleanTitle || !cleanBody) return;
+
+    if (editingTemplateId) {
+      const updated = customTemplates.map((tpl) =>
+        tpl.id === editingTemplateId
+          ? { ...tpl, title: cleanTitle, body: cleanBody }
+          : tpl
+      );
+      persistCustomTemplates(updated);
+      setFeedback({ type: "success", message: `Modelo "${cleanTitle}" atualizado.` });
+    } else {
+      const next: QuickReplyTemplate = {
+        id: `custom-${Date.now()}`,
+        title: cleanTitle,
+        category: "geral",
+        body: cleanBody,
+      };
+      persistCustomTemplates([...customTemplates, next]);
+      setFeedback({ type: "success", message: `Modelo "${cleanTitle}" salvo.` });
+    }
+
+    setEditingTemplateId(null);
+    setNewTplTitle("");
+    setNewTplBody("");
+    setAddingTemplate(false);
+  };
+
+  const handleStartEditCustomTemplate = (tpl: QuickReplyTemplate) => {
+    if (tpl.isDefault) return;
+    setEditingTemplateId(tpl.id);
+    setNewTplTitle(tpl.title);
+    setNewTplBody(tpl.body);
+    setAddingTemplate(true);
+  };
+
+  const handleDeleteCustomTemplate = (tpl: QuickReplyTemplate) => {
+    if (tpl.isDefault) return;
+    const updated = customTemplates.filter((item) => item.id !== tpl.id);
+    persistCustomTemplates(updated);
+    if (editingTemplateId === tpl.id) {
+      setEditingTemplateId(null);
+      setNewTplTitle("");
+      setNewTplBody("");
+      setAddingTemplate(false);
+    }
+    setFeedback({ type: "success", message: `Modelo "${tpl.title}" excluído.` });
+  };
+
+  const handleCancelTemplateEditor = () => {
+    setEditingTemplateId(null);
     setNewTplTitle("");
     setNewTplBody("");
     setAddingTemplate(false);
@@ -588,6 +647,7 @@ export function PerguntasWorkspace() {
                   <FreightQuoteBuilderCard
                     channel="mercadolivre"
                     initialCep={activeQuestion.freightIntent.detectedCep}
+                    initialQuantity={activeQuestion.freightIntent.detectedQuantity}
                     buyerName={activeQuestion.buyerName}
                     buyerFirstName={activeQuestion.buyerFirstName}
                     defaultProductLabel={activeQuestion.item.title}
@@ -597,6 +657,7 @@ export function PerguntasWorkspace() {
                     erpWeightGrams={activeQuestion.item.erpWeightGrams}
                     erpDimensionsLabel={activeQuestion.item.erpDimensionsLabel}
                     onApplyAnswerText={(txt) => setAnswerText(txt)}
+                    onDraftChange={setMlFreightDraft}
                     onQuoteSaved={() => setQuotesRefreshSignal((n) => n + 1)}
                   />
 
@@ -607,27 +668,91 @@ export function PerguntasWorkspace() {
                         <Hash className="w-3.5 h-3.5 text-sky-600" />
                         Respostas rápidas:
                       </span>
-                      {allTemplates.map((tpl) => (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          onClick={() =>
-                            setAnswerText(
-                              interpolateQuickReplyTemplate(tpl.body, {
-                                buyerFirstName: activeQuestion.buyerFirstName,
-                                productLabel: activeQuestion.item.title,
-                                cep: activeQuestion.freightIntent.detectedCep,
-                              })
-                            )
-                          }
-                          className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-[11px] font-semibold transition-colors"
-                        >
-                          {tpl.title}
-                        </button>
-                      ))}
+                      {allTemplates.map((tpl) => {
+                        const applyMlTemplate = () =>
+                          setAnswerText(
+                            interpolateQuickReplyTemplate(tpl.body, {
+                              buyerFirstName: activeQuestion.buyerFirstName,
+                              quantity:
+                                mlFreightDraft?.quantity ??
+                                activeQuestion.freightIntent.detectedQuantity ??
+                                1,
+                              productLabel:
+                                mlFreightDraft?.productLabel ||
+                                extractDefaultQuoteProductLabel(activeQuestion.item.title),
+                              cep:
+                                mlFreightDraft?.cep ||
+                                activeQuestion.freightIntent.detectedCep,
+                              uf: mlFreightDraft?.uf ?? null,
+                              city: mlFreightDraft?.city ?? null,
+                              freightPriceRs:
+                                mlFreightDraft && mlFreightDraft.freightPriceRs > 0
+                                  ? mlFreightDraft.freightPriceRs
+                                  : null,
+                              deliveryBusinessDays:
+                                mlFreightDraft?.deliveryBusinessDays ?? null,
+                              quoteCode: mlFreightDraft?.quoteCode ?? null,
+                            })
+                          );
+
+                        if (tpl.isDefault) {
+                          return (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              onClick={applyMlTemplate}
+                              className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-[11px] font-semibold transition-colors"
+                            >
+                              {tpl.title}
+                            </button>
+                          );
+                        }
+
+                        return (
+                          <div
+                            key={tpl.id}
+                            className="inline-flex items-center rounded-lg bg-sky-50 border border-sky-200 overflow-hidden"
+                          >
+                            <button
+                              type="button"
+                              onClick={applyMlTemplate}
+                              className="px-2.5 py-1 hover:bg-sky-100 text-sky-900 text-[11px] font-semibold transition-colors"
+                            >
+                              {tpl.title}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditCustomTemplate(tpl)}
+                              title={`Editar modelo "${tpl.title}"`}
+                              aria-label={`Editar modelo ${tpl.title}`}
+                              className="px-1.5 py-1 text-sky-700 hover:bg-sky-200/70 hover:text-sky-950 border-l border-sky-200 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomTemplate(tpl)}
+                              title={`Excluir modelo "${tpl.title}"`}
+                              aria-label={`Excluir modelo ${tpl.title}`}
+                              className="px-1.5 py-1 text-rose-600 hover:bg-rose-100 hover:text-rose-800 border-l border-sky-200 transition-colors"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
                       <button
                         type="button"
-                        onClick={() => setAddingTemplate((v) => !v)}
+                        onClick={() => {
+                          if (addingTemplate && !editingTemplateId) {
+                            handleCancelTemplateEditor();
+                          } else {
+                            setEditingTemplateId(null);
+                            setNewTplTitle("");
+                            setNewTplBody("");
+                            setAddingTemplate(true);
+                          }
+                        }}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-300 text-slate-600 hover:bg-slate-50 text-[11px] font-semibold"
                       >
                         <Plus className="w-3 h-3" />
@@ -637,6 +762,18 @@ export function PerguntasWorkspace() {
 
                     {addingTemplate && (
                       <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-slate-700">
+                            {editingTemplateId
+                              ? "Editar modelo personalizado"
+                              : "Novo modelo personalizado"}
+                          </span>
+                          <span className="text-[10px] text-slate-500">
+                            Variáveis: {"{saudacao}"}, {"{nome}"}, {"{quantidade}"},{" "}
+                            {"{modulo_ou_modulos}"}, {"{produto}"}, {"{cep}"}, {"{cidade}"},{" "}
+                            {"{uf}"}, {"{valor_frete}"}, {"{prazo}"}, {"{cotacao_sufixo}"}
+                          </span>
+                        </div>
                         <input
                           type="text"
                           value={newTplTitle}
@@ -645,26 +782,26 @@ export function PerguntasWorkspace() {
                           className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                         />
                         <textarea
-                          rows={2}
+                          rows={4}
                           value={newTplBody}
                           onChange={(e) => setNewTplBody(e.target.value)}
-                          placeholder="Texto da resposta (pode usar {saudacao}, {nome}, {produto}, {cep})..."
+                          placeholder="Texto da resposta (use as variáveis acima para preencher automaticamente)..."
                           className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                         />
                         <div className="flex justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => setAddingTemplate(false)}
-                            className="px-2.5 py-1 rounded text-xs text-slate-600"
+                            onClick={handleCancelTemplateEditor}
+                            className="px-2.5 py-1 rounded text-xs text-slate-600 hover:bg-slate-200/60"
                           >
                             Cancelar
                           </button>
                           <button
                             type="button"
                             onClick={handleSaveCustomTemplate}
-                            className="px-3 py-1 rounded bg-slate-900 text-white text-xs font-bold"
+                            className="px-3 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
                           >
-                            Salvar Modelo
+                            {editingTemplateId ? "Salvar Alterações" : "Salvar Modelo"}
                           </button>
                         </div>
                       </div>
@@ -674,7 +811,7 @@ export function PerguntasWorkspace() {
                   {/* Caixa de Resposta + Envio Oficial ML */}
                   <div className="space-y-2 pt-2 border-t border-slate-100">
                     <textarea
-                      rows={4}
+                      rows={8}
                       maxLength={2000}
                       disabled={activeQuestion.status === "ANSWERED"}
                       value={answerText}
@@ -955,30 +1092,72 @@ export function PerguntasWorkspace() {
                 buyerFirstName={shopeeBuyerName}
                 defaultProductLabel=""
                 onApplyAnswerText={(txt) => setShopeeDraftText(txt)}
+                onDraftChange={setShopeeFreightDraft}
                 onQuoteSaved={() => setQuotesRefreshSignal((n) => n + 1)}
               />
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {allTemplates.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() =>
-                      setShopeeDraftText(
-                        interpolateQuickReplyTemplate(tpl.body, {
-                          buyerFirstName: shopeeBuyerName,
-                        })
-                      )
-                    }
-                    className="px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-950 text-[11px] font-semibold"
-                  >
-                    {tpl.title}
-                  </button>
-                ))}
+                {allTemplates.map((tpl) => {
+                  const applyShopeeTemplate = () =>
+                    setShopeeDraftText(
+                      interpolateQuickReplyTemplate(tpl.body, {
+                        buyerFirstName: shopeeBuyerName,
+                        quantity: shopeeFreightDraft?.quantity ?? 1,
+                        productLabel: shopeeFreightDraft?.productLabel ?? "",
+                        cep: shopeeFreightDraft?.cep ?? null,
+                        uf: shopeeFreightDraft?.uf ?? null,
+                        city: shopeeFreightDraft?.city ?? null,
+                        freightPriceRs:
+                          shopeeFreightDraft && shopeeFreightDraft.freightPriceRs > 0
+                            ? shopeeFreightDraft.freightPriceRs
+                            : null,
+                        deliveryBusinessDays:
+                          shopeeFreightDraft?.deliveryBusinessDays ?? null,
+                        quoteCode: shopeeFreightDraft?.quoteCode ?? null,
+                      })
+                    );
+
+                  if (tpl.isDefault) {
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={applyShopeeTemplate}
+                        className="px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-950 text-[11px] font-semibold"
+                      >
+                        {tpl.title}
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={tpl.id}
+                      className="inline-flex items-center rounded-lg bg-orange-50 border border-orange-200 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={applyShopeeTemplate}
+                        className="px-2.5 py-1 hover:bg-orange-100 text-orange-950 text-[11px] font-semibold"
+                      >
+                        {tpl.title}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCustomTemplate(tpl)}
+                        title={`Excluir modelo "${tpl.title}"`}
+                        aria-label={`Excluir modelo ${tpl.title}`}
+                        className="px-1.5 py-1 text-rose-600 hover:bg-rose-100 hover:text-rose-800 border-l border-orange-200 transition-colors"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
 
               <textarea
-                rows={4}
+                rows={8}
                 value={shopeeDraftText}
                 onChange={(e) => setShopeeDraftText(e.target.value)}
                 placeholder="Resposta gerada para colar no Chat da Shopee..."
