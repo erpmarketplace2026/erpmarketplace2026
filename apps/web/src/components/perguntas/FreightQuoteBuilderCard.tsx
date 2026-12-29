@@ -2,33 +2,47 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Box,
   CheckCircle2,
   Copy,
   FileSpreadsheet,
   Loader2,
   MapPin,
+  RotateCcw,
   Save,
   Sparkles,
+  Star,
   Truck,
 } from "lucide-react";
 import {
   buildFreightAnswerText,
+  calculateTranslovatoVolumeMetrics,
   calculateTwoStepFreightQuote,
   CARRIER_PRESETS,
+  convertDimensionToMeters,
+  DEFAULT_TRANSLOVATO_COMPANY,
   extractDefaultQuoteProductLabel,
   formatCep,
   formatCurrencyValuePtBr,
   formatFreightProductPhrase,
+  formatMetersPtBr,
   formatModuleQuantityParts,
   formatStateUfFull,
   normalizeModuleQuantity,
   parsePtBrMoney,
   type CepAddressInfo,
+  type DimensionUnitInput,
 } from "@/lib/perguntas/cep-and-freight";
 import {
+  apiFetchErpFreightProducts,
   apiLookupCep,
+  apiQuoteTranslovato,
   apiSaveFreightQuote,
+  type ErpFreightProductOptionDto,
 } from "@/lib/perguntas/perguntas-client";
+
+const DEFAULT_ERP_PRODUCT_STORAGE_KEY = "erp_perguntas_default_erp_product_id_v1";
+const PRODUCT_CLASS_STORAGE_KEY = "erp_perguntas_translovato_product_class_v1";
 
 export interface FreightQuoteDraftSnapshot {
   quantity: number;
@@ -51,7 +65,12 @@ interface FreightQuoteBuilderCardProps {
   listingPriceRs?: number | null;
   listingItemId?: string | null;
   questionId?: number | null;
+  erpProductId?: string | null;
   erpWeightGrams?: number | null;
+  erpWidth?: number | null;
+  erpHeight?: number | null;
+  erpDepth?: number | null;
+  erpDimensionUnit?: DimensionUnitInput | null;
   erpDimensionsLabel?: string | null;
   onApplyAnswerText: (generatedText: string) => void;
   onDraftChange?: (draft: FreightQuoteDraftSnapshot) => void;
@@ -68,8 +87,12 @@ export function FreightQuoteBuilderCard({
   listingPriceRs,
   listingItemId,
   questionId,
+  erpProductId,
   erpWeightGrams,
-  erpDimensionsLabel,
+  erpWidth,
+  erpHeight,
+  erpDepth,
+  erpDimensionUnit,
   onApplyAnswerText,
   onDraftChange,
   onQuoteSaved,
@@ -80,17 +103,37 @@ export function FreightQuoteBuilderCard({
   const [lookingUpCep, setLookingUpCep] = useState<boolean>(false);
   const [cepError, setCepError] = useState<string | null>(null);
 
+  // Produtos do cadastro ERP para puxar dimensões (em metros) e peso pelo Código/SKU
+  const [erpProducts, setErpProducts] = useState<ErpFreightProductOptionDto[]>([]);
+  const [defaultErpProductId, setDefaultErpProductId] = useState<string>("");
+  const [selectedErpProductId, setSelectedErpProductId] = useState<string>(erpProductId ?? "");
+  const [erpSearchCode, setErpSearchCode] = useState<string>("");
+
+  // Classificação do campo PRODUTO* na Etapa 4 da Translovato
+  const [productClassification, setProductClassification] = useState<string>(
+    DEFAULT_TRANSLOVATO_COMPANY.defaultProductClassification
+  );
+
+  // Quantidade, Produto na resposta e Preço Unitário / Override de NF
   const [quantityInput, setQuantityInput] = useState<string>(
     String(normalizeModuleQuantity(initialQuantity))
   );
   const [productLabel, setProductLabel] = useState<string>(
     extractDefaultQuoteProductLabel(defaultProductLabel)
   );
-  const [productInvoiceInput, setProductInvoiceInput] = useState<string>(
+  const [unitPriceInput, setUnitPriceInput] = useState<string>(
     listingPriceRs != null && listingPriceRs > 0
       ? formatCurrencyValuePtBr(listingPriceRs)
       : ""
   );
+  // Se preenchido manualmente, sobrescreve (Unitário × Qtd) — útil quando o anúncio já é Kit
+  const [invoiceOverrideInput, setInvoiceOverrideInput] = useState<string>("");
+
+  // Overrides opcionais em metros e kg unitário (pré-preenchidos pelo cadastro do produto ERP)
+  const [unitWeightKgInput, setUnitWeightKgInput] = useState<string>("");
+  const [heightMInput, setHeightMInput] = useState<string>("");
+  const [widthMInput, setWidthMInput] = useState<string>("");
+  const [depthMInput, setDepthMInput] = useState<string>("");
 
   // Etapa 1 — Somente produtos (cot. 1)
   const [freightQuote1Input, setFreightQuote1Input] = useState<string>("");
@@ -104,11 +147,85 @@ export function FreightQuoteBuilderCard({
   // Frete informado ao cliente (override opcional; se vazio usa cálculo automático +5% arredondado)
   const [informedOverride, setInformedOverride] = useState<string>("");
 
+  const [quotingApi, setQuotingApi] = useState<boolean>(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [savingQuote, setSavingQuote] = useState<boolean>(false);
   const [saveMessage, setSaveMessage] = useState<{
-    type: "success" | "error";
+    type: "success" | "error" | "info";
     text: string;
   } | null>(null);
+
+  // Carrega lista leve de produtos ERP + preferências locais
+  useEffect(() => {
+    let savedDefaultId = "";
+    try {
+      savedDefaultId =
+        window.localStorage.getItem(DEFAULT_ERP_PRODUCT_STORAGE_KEY) || "";
+      setDefaultErpProductId(savedDefaultId);
+      const savedClass = window.localStorage.getItem(PRODUCT_CLASS_STORAGE_KEY);
+      if (savedClass && savedClass.trim()) {
+        setProductClassification(savedClass);
+      }
+    } catch {
+      // Ignora erro de storage
+    }
+
+    apiFetchErpFreightProducts()
+      .then((res) => {
+        setErpProducts(res.products);
+        setSelectedErpProductId((prev) => {
+          if (prev) return prev;
+          if (savedDefaultId && res.products.some((p) => p.id === savedDefaultId)) {
+            return savedDefaultId;
+          }
+          // Se houver apenas 1 produto ativo no ERP, seleciona automaticamente
+          if (res.products.length === 1) {
+            return res.products[0].id;
+          }
+          return "";
+        });
+      })
+      .catch(() => {
+        // Silencioso caso o módulo de produtos não esteja populado
+      });
+  }, []);
+
+  const selectedErpProduct = useMemo(
+    () => erpProducts.find((p) => p.id === selectedErpProductId) ?? null,
+    [erpProducts, selectedErpProductId]
+  );
+
+  // Quando um produto ERP é selecionado (ou muda), popula medidas em metros e peso unitário (kg)
+  const applyErpProductDimensions = (prod: ErpFreightProductOptionDto | null) => {
+    if (!prod) return;
+    const hM = convertDimensionToMeters(prod.height, prod.dimensionUnit);
+    const wM = convertDimensionToMeters(prod.width, prod.dimensionUnit);
+    const dM = convertDimensionToMeters(prod.depth, prod.dimensionUnit);
+    const weightKg = prod.weightGrams > 0 ? prod.weightGrams / 1000 : 0;
+
+    setHeightMInput(hM > 0 ? formatMetersPtBr(hM, 4) : "");
+    setWidthMInput(wM > 0 ? formatMetersPtBr(wM, 4) : "");
+    setDepthMInput(dM > 0 ? formatMetersPtBr(dM, 4) : "");
+    setUnitWeightKgInput(
+      weightKg > 0
+        ? weightKg.toLocaleString("pt-BR", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 3,
+          })
+        : ""
+    );
+
+    // Se não havia preço de anúncio (ex: Shopee), sugere o preço do ERP
+    setUnitPriceInput((curr) =>
+      curr.trim() === "" && prod.suggestedPrice > 0
+        ? formatCurrencyValuePtBr(prod.suggestedPrice)
+        : curr
+    );
+    // Se o rótulo do produto estava vazio, extrai potência/nome do produto ERP
+    setProductLabel((curr) =>
+      curr.trim() === "" ? extractDefaultQuoteProductLabel(prod.name) : curr
+    );
+  };
 
   const lookupCep = async (rawCep: string) => {
     const digits = rawCep.replace(/\D/g, "");
@@ -129,16 +246,18 @@ export function FreightQuoteBuilderCard({
     }
   };
 
+  // Reset ao trocar de pergunta
   useEffect(() => {
     const formatted = initialCep ? formatCep(initialCep) : "";
     setCepInput(formatted);
     setQuantityInput(String(normalizeModuleQuantity(initialQuantity)));
     setProductLabel(extractDefaultQuoteProductLabel(defaultProductLabel));
-    setProductInvoiceInput(
+    setUnitPriceInput(
       listingPriceRs != null && listingPriceRs > 0
         ? formatCurrencyValuePtBr(listingPriceRs)
         : ""
     );
+    setInvoiceOverrideInput("");
     setFreightQuote1Input("");
     setQuote1Code("");
     setFreightQuote2Input("");
@@ -148,20 +267,137 @@ export function FreightQuoteBuilderCard({
     setAddress(null);
     setCepError(null);
 
+    // Prioriza vínculo do anúncio; senão usa o produto ERP padrão salvo
+    if (erpProductId) {
+      setSelectedErpProductId(erpProductId);
+    } else if (defaultErpProductId) {
+      setSelectedErpProductId(defaultErpProductId);
+    }
+
+    // Se o anúncio trouxe medidas diretas, pré-popula
+    if (erpHeight || erpWidth || erpDepth || erpWeightGrams) {
+      const unit = erpDimensionUnit || "cm";
+      const hM = convertDimensionToMeters(erpHeight, unit);
+      const wM = convertDimensionToMeters(erpWidth, unit);
+      const dM = convertDimensionToMeters(erpDepth, unit);
+      const wKg = erpWeightGrams && erpWeightGrams > 0 ? erpWeightGrams / 1000 : 0;
+      if (hM > 0) setHeightMInput(formatMetersPtBr(hM, 4));
+      if (wM > 0) setWidthMInput(formatMetersPtBr(wM, 4));
+      if (dM > 0) setDepthMInput(formatMetersPtBr(dM, 4));
+      if (wKg > 0) {
+        setUnitWeightKgInput(
+          wKg.toLocaleString("pt-BR", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 3,
+          })
+        );
+      }
+    }
+
     if (initialCep && initialCep.replace(/\D/g, "").length === 8) {
       void lookupCep(initialCep);
     }
-  }, [initialCep, initialQuantity, defaultProductLabel, listingPriceRs, questionId]);
+  }, [
+    initialCep,
+    initialQuantity,
+    defaultProductLabel,
+    listingPriceRs,
+    questionId,
+    erpProductId,
+    erpHeight,
+    erpWidth,
+    erpDepth,
+    erpDimensionUnit,
+    erpWeightGrams,
+    defaultErpProductId,
+  ]);
+
+  useEffect(() => {
+    if (selectedErpProduct) {
+      applyErpProductDimensions(selectedErpProduct);
+    }
+  }, [selectedErpProduct]);
+
+  const handleSearchCodeCommit = (rawCode: string) => {
+    setErpSearchCode(rawCode);
+    const needle = rawCode.trim().toUpperCase();
+    if (!needle) return;
+    const exact = erpProducts.find(
+      (p) =>
+        p.code.toUpperCase() === needle ||
+        p.sku.toUpperCase() === needle
+    );
+    if (exact) {
+      setSelectedErpProductId(exact.id);
+      applyErpProductDimensions(exact);
+    }
+  };
+
+  const handleToggleDefaultProduct = () => {
+    if (!selectedErpProductId) return;
+    const nextId =
+      defaultErpProductId === selectedErpProductId ? "" : selectedErpProductId;
+    setDefaultErpProductId(nextId);
+    try {
+      if (nextId) {
+        window.localStorage.setItem(DEFAULT_ERP_PRODUCT_STORAGE_KEY, nextId);
+      } else {
+        window.localStorage.removeItem(DEFAULT_ERP_PRODUCT_STORAGE_KEY);
+      }
+    } catch {
+      // Ignora
+    }
+  };
+
+  const quantityParts = useMemo(
+    () => formatModuleQuantityParts(quantityInput),
+    [quantityInput]
+  );
+
+  // Motor Etapa 4 Translovato: multiplica Valor NF, Peso Total (kg) e Qtd. Volumes pela Quantidade!
+  const volumeMetrics = useMemo(
+    () =>
+      calculateTranslovatoVolumeMetrics({
+        quantity: quantityParts.quantity,
+        unitPriceRs: unitPriceInput,
+        invoiceOverrideRs: invoiceOverrideInput,
+        unitWeightGrams: selectedErpProduct?.weightGrams ?? erpWeightGrams ?? null,
+        unitWeightKgOverride: unitWeightKgInput,
+        unitHeight: selectedErpProduct?.height ?? erpHeight ?? null,
+        unitWidth: selectedErpProduct?.width ?? erpWidth ?? null,
+        unitDepth: selectedErpProduct?.depth ?? erpDepth ?? null,
+        dimensionUnit:
+          selectedErpProduct?.dimensionUnit ?? erpDimensionUnit ?? "cm",
+        heightMetersOverride: heightMInput,
+        widthMetersOverride: widthMInput,
+        depthMetersOverride: depthMInput,
+      }),
+    [
+      quantityParts.quantity,
+      unitPriceInput,
+      invoiceOverrideInput,
+      selectedErpProduct,
+      erpWeightGrams,
+      unitWeightKgInput,
+      erpHeight,
+      erpWidth,
+      erpDepth,
+      erpDimensionUnit,
+      heightMInput,
+      widthMInput,
+      depthMInput,
+    ]
+  );
 
   const calc = useMemo(
     () =>
       calculateTwoStepFreightQuote({
-        productInvoiceValue: parsePtBrMoney(productInvoiceInput),
+        productInvoiceValue: volumeMetrics.effectiveInvoiceValueRs,
         freightQuote1Amount: parsePtBrMoney(freightQuote1Input),
         freightQuote2Amount: parsePtBrMoney(freightQuote2Input),
         marginPct: 5,
       }),
-    [productInvoiceInput, freightQuote1Input, freightQuote2Input]
+    [volumeMetrics.effectiveInvoiceValueRs, freightQuote1Input, freightQuote2Input]
   );
 
   const effectiveInformedAmount = useMemo(() => {
@@ -172,15 +408,12 @@ export function FreightQuoteBuilderCard({
   }, [informedOverride, calc.suggestedInformedAmount]);
 
   const activeQuoteCode = (quote2Code.trim() || quote1Code.trim() || "").toUpperCase();
-  const quantityParts = useMemo(
-    () => formatModuleQuantityParts(quantityInput),
-    [quantityInput]
-  );
 
   useEffect(() => {
     onDraftChange?.({
       quantity: quantityParts.quantity,
-      productLabel: productLabel.trim() || extractDefaultQuoteProductLabel(defaultProductLabel),
+      productLabel:
+        productLabel.trim() || extractDefaultQuoteProductLabel(defaultProductLabel),
       cep: cepInput,
       uf: address?.uf ?? null,
       city: address?.city ?? null,
@@ -201,11 +434,100 @@ export function FreightQuoteBuilderCard({
     activeQuoteCode,
   ]);
 
+  const copyQuickField = async (label: string, value: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(label);
+      setTimeout(() => {
+        setCopiedField((curr) => (curr === label ? null : curr));
+      }, 1500);
+    } catch {
+      // Silencioso
+    }
+  };
+
+  const handleAutoQuoteTranslovato = async () => {
+    const cleanCep = cepInput.replace(/\D/g, "");
+    if (cleanCep.length !== 8) {
+      setSaveMessage({
+        type: "error",
+        text: "Informe um CEP destino válido (8 dígitos) para cotar na Translovato.",
+      });
+      return;
+    }
+    if (
+      volumeMetrics.effectiveInvoiceValueRs <= 0 ||
+      volumeMetrics.totalWeightKg <= 0 ||
+      volumeMetrics.heightM <= 0 ||
+      volumeMetrics.widthM <= 0 ||
+      volumeMetrics.depthM <= 0
+    ) {
+      setSaveMessage({
+        type: "error",
+        text: "Selecione um Produto ERP (com peso e medidas cadastradas) ou preencha Valor NF, Peso (kg) e Altura/Largura/Profundidade (m).",
+      });
+      return;
+    }
+
+    setQuotingApi(true);
+    setSaveMessage(null);
+    try {
+      const res = await apiQuoteTranslovato({
+        destinationCep: cleanCep,
+        destinationUf: address?.uf ?? null,
+        destinationCity: address?.city ?? null,
+        invoiceValueRs: volumeMetrics.effectiveInvoiceValueRs,
+        totalWeightKg: volumeMetrics.totalWeightKg,
+        volumesQty: volumeMetrics.volumesQty,
+        heightM: volumeMetrics.heightM,
+        widthM: volumeMetrics.widthM,
+        depthM: volumeMetrics.depthM,
+        productClassification,
+        erpProductCode: selectedErpProduct?.code ?? null,
+        erpProductSku: selectedErpProduct?.sku ?? null,
+      });
+
+      if (!res.configured) {
+        setSaveMessage({
+          type: "info",
+          text: res.message,
+        });
+        return;
+      }
+
+      if (res.quote1) {
+        setFreightQuote1Input(formatCurrencyValuePtBr(res.quote1.priceRs));
+        setDeliveryDays(String(res.quote1.deliveryBusinessDays).padStart(2, "0"));
+        if (res.quote1.quoteCode) setQuote1Code(res.quote1.quoteCode);
+      }
+      if (res.quote2) {
+        setFreightQuote2Input(formatCurrencyValuePtBr(res.quote2.priceRs));
+        if (res.quote2.quoteCode) setQuote2Code(res.quote2.quoteCode);
+      }
+      setInformedOverride("");
+      setSaveMessage({ type: "success", text: res.message });
+    } catch (err) {
+      setSaveMessage({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Falha ao consultar API da Translovato.",
+      });
+    } finally {
+      setQuotingApi(false);
+    }
+  };
+
   const buildAnswer = () => {
     return buildFreightAnswerText({
       buyerFirstName,
       quantity: quantityParts.quantity,
-      productLabel: productLabel || extractDefaultQuoteProductLabel(defaultProductLabel) || "este produto",
+      productLabel:
+        productLabel ||
+        extractDefaultQuoteProductLabel(defaultProductLabel) ||
+        "este produto",
       cep: cepInput,
       uf: address?.uf ?? null,
       city: address?.city ?? null,
@@ -235,7 +557,9 @@ export function FreightQuoteBuilderCard({
         customerName: buyerName || buyerFirstName || null,
         kitLabel: formatFreightProductPhrase(
           quantityParts.quantity,
-          productLabel.trim() || extractDefaultQuoteProductLabel(defaultProductLabel) || "Produto"
+          productLabel.trim() ||
+            extractDefaultQuoteProductLabel(defaultProductLabel) ||
+            "Produto"
         ),
         cep: cleanCep,
         city: address?.city ?? null,
@@ -244,7 +568,8 @@ export function FreightQuoteBuilderCard({
         questionId: questionId ?? null,
         productInvoiceValue: calc.productInvoiceValue,
         freightQuote1Amount: calc.freightQuote1Amount,
-        deliveryBusinessDays: Number.isFinite(daysNum) && daysNum > 0 ? daysNum : null,
+        deliveryBusinessDays:
+          Number.isFinite(daysNum) && daysNum > 0 ? daysNum : null,
         quote1Code: quote1Code.trim() || null,
         freightQuote2Amount: calc.freightQuote2Amount,
         quote2Code: quote2Code.trim() || null,
@@ -257,7 +582,10 @@ export function FreightQuoteBuilderCard({
     } catch (err) {
       setSaveMessage({
         type: "error",
-        text: err instanceof Error ? err.message : "Erro ao salvar cotação na planilha.",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Erro ao salvar cotação na planilha.",
       });
       return false;
     } finally {
@@ -271,14 +599,7 @@ export function FreightQuoteBuilderCard({
     await handleSaveToSheet();
   };
 
-  const handleCopyFullInvoice = async () => {
-    if (calc.fullInvoiceValue <= 0) return;
-    try {
-      await navigator.clipboard.writeText(formatCurrencyValuePtBr(calc.fullInvoiceValue));
-    } catch {
-      // silencioso
-    }
-  };
+  const cleanDestinationCep = cepInput.replace(/\D/g, "");
 
   return (
     <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3.5 space-y-3">
@@ -295,41 +616,352 @@ export function FreightQuoteBuilderCard({
               {formatStateUfFull(address.uf)} • {address.city}
             </span>
           )}
+          {copiedField && (
+            <span className="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-bold">
+              Copiado: {copiedField}
+            </span>
+          )}
         </div>
 
         <button
           type="button"
-          disabled
-          title="Arquitetura CarrierQuoteProvider pronta para plugar a API da Translovato assim que as credenciais forem liberadas"
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white/80 text-slate-500 text-[10px] font-bold cursor-not-allowed"
+          disabled={quotingApi}
+          onClick={() => void handleAutoQuoteTranslovato()}
+          title="Executa a Cotação 1 + Cotação 2 (NF Cheia) automaticamente via API Translovato (ou valida o payload pronto)"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-300 bg-white hover:bg-sky-100 text-sky-900 text-[10px] font-bold transition-colors disabled:opacity-50"
         >
-          <Sparkles className="w-3 h-3 text-amber-500" />
-          <span>Cotar Automático na Translovato (Em breve)</span>
+          {quotingApi ? (
+            <Loader2 className="w-3 h-3 animate-spin text-sky-700" />
+          ) : (
+            <Sparkles className="w-3 h-3 text-amber-500" />
+          )}
+          <span>Cotar Automático API Translovato</span>
         </button>
       </div>
 
-      {(erpWeightGrams || erpDimensionsLabel) && (
-        <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-3 bg-white/80 border border-sky-100 rounded-lg px-2.5 py-1.5">
-          <span>
-            <strong>Dados ERP p/ Transportadora:</strong>
-          </span>
-          {erpDimensionsLabel && <span>Medidas: {erpDimensionsLabel}</span>}
-          {erpWeightGrams != null && erpWeightGrams > 0 && (
-            <span>Peso: {(erpWeightGrams / 1000).toFixed(2).replace(".", ",")} kg</span>
-          )}
-        </div>
-      )}
+      {/* Linha 0: Vínculo / Busca do Produto ERP por Código ou Modelo (para puxar peso e medidas em metros) */}
+      <div className="bg-white/90 border border-sky-100 rounded-lg p-2.5 space-y-2">
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+          <div className="sm:col-span-3">
+            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+              Código / SKU Produto ERP
+            </label>
+            <input
+              type="text"
+              value={erpSearchCode}
+              onChange={(e) => handleSearchCodeCommit(e.target.value)}
+              placeholder={
+                selectedErpProduct
+                  ? `${selectedErpProduct.code || selectedErpProduct.sku}`
+                  : "Digite cód/SKU (ex: 600W)"
+              }
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono uppercase text-slate-900"
+            />
+          </div>
 
-      {/* Linha 1: Transportadora, CEP, Qtd, Kit/Produto, Valor do Anúncio */}
+          <div className="sm:col-span-6">
+            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+              Modelo no Cadastro de Produtos (puxa Peso e Medidas p/ Translovato)
+            </label>
+            <div className="flex items-center gap-1.5">
+              <select
+                value={selectedErpProductId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedErpProductId(id);
+                  const found = erpProducts.find((p) => p.id === id) ?? null;
+                  if (found) {
+                    setErpSearchCode(found.code || found.sku);
+                    applyErpProductDimensions(found);
+                  }
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+              >
+                <option value="">
+                  {erpProducts.length === 0
+                    ? "Nenhum produto cadastrado em Produtos ERP (preencha medidas abaixo)"
+                    : "Selecione a placa / produto do ERP..."}
+                </option>
+                {erpProducts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    [{p.code || p.sku}] {p.name}{" "}
+                    {p.weightGrams > 0
+                      ? `• ${(p.weightGrams / 1000).toFixed(1)}kg`
+                      : ""}
+                  </option>
+                ))}
+              </select>
+
+              {selectedErpProductId && (
+                <button
+                  type="button"
+                  onClick={handleToggleDefaultProduct}
+                  title={
+                    defaultErpProductId === selectedErpProductId
+                      ? "Produto padrão ativo para novas cotações"
+                      : "Definir este modelo como padrão automático nas próximas cotações"
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[10px] font-bold shrink-0 ${
+                    defaultErpProductId === selectedErpProductId
+                      ? "bg-amber-100 border-amber-300 text-amber-950"
+                      : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  <Star
+                    className={`w-3 h-3 ${
+                      defaultErpProductId === selectedErpProductId
+                        ? "fill-amber-500 text-amber-600"
+                        : ""
+                    }`}
+                  />
+                  <span>Padrão</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="sm:col-span-3">
+            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+              Etapa 4 — Campo PRODUTO*
+            </label>
+            <input
+              type="text"
+              value={productClassification}
+              onChange={(e) => {
+                setProductClassification(e.target.value);
+                try {
+                  window.localStorage.setItem(
+                    PRODUCT_CLASS_STORAGE_KEY,
+                    e.target.value
+                  );
+                } catch {
+                  // Ignora
+                }
+              }}
+              placeholder="PAINEL SOLAR / DIVERSOS"
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+            />
+          </div>
+        </div>
+
+        {/* Resumo Etapas 1, 2 e 4 da Translovato (em METROS e KG × Qtd, com cópia em 1 clique!) */}
+        <div className="pt-1.5 border-t border-slate-100 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Box className="w-3.5 h-3.5 text-sky-700" />
+              <strong className="text-slate-800">Etapas 1 e 2 (Translovato):</strong>
+              <button
+                type="button"
+                onClick={() =>
+                  void copyQuickField(
+                    "CNPJ",
+                    DEFAULT_TRANSLOVATO_COMPANY.senderCnpjDigits
+                  )
+                }
+                title="Clique para copiar o CNPJ (Remetente e Destinatário)"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 hover:bg-sky-100 text-slate-800 font-mono font-bold"
+              >
+                <span>CNPJ Remet/Dest: {DEFAULT_TRANSLOVATO_COMPANY.senderCnpjFormatted}</span>
+                <Copy className="w-2.5 h-2.5 text-sky-700" />
+              </button>
+              <span>• Coleta: {DEFAULT_TRANSLOVATO_COMPANY.collectCepDigits} (Florianópolis/SC)</span>
+              <span>• Redespacho: NÃO</span>
+              {cleanDestinationCep.length === 8 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyQuickField("CEP Entrega", cleanDestinationCep)
+                  }
+                  title="Clique para copiar o CEP de Entrega sem traço"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-100 hover:bg-sky-200 text-sky-950 font-mono font-bold"
+                >
+                  <span>CEP Entrega: {cleanDestinationCep}</span>
+                  <Copy className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </div>
+            {volumeMetrics.totalCubageM3 > 0 && (
+              <span
+                className="font-mono text-[10px] text-slate-500"
+                title="Peso cubado oficial calculado diretamente pela API da Translovato"
+              >
+                Cubagem ref.: {formatMetersPtBr(volumeMetrics.totalCubageM3, 4)} m³
+              </span>
+            )}
+          </div>
+
+          {/* Campos Etapa 4 em Metros e Kg */}
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+            <div>
+              <label className="block text-[9px] font-bold text-slate-500 mb-0.5">
+                Peso Unit. (kg)
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={unitWeightKgInput}
+                onChange={(e) => setUnitWeightKgInput(e.target.value)}
+                placeholder="31,50"
+                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono text-slate-900"
+              />
+            </div>
+
+            <div className="bg-sky-50/80 border border-sky-200 rounded px-2 py-1 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[9px] font-bold text-sky-900 uppercase">
+                  PESO TOTAL (KG)*
+                </span>
+                {volumeMetrics.totalWeightKg > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyQuickField(
+                        "Peso Total (kg)",
+                        formatCurrencyValuePtBr(volumeMetrics.totalWeightKg)
+                      )
+                    }
+                    title="Copiar Peso Total (kg) para Etapa 4 da Translovato"
+                    className="text-sky-700 hover:text-sky-950"
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+              <span className="text-xs font-mono font-extrabold text-sky-950">
+                {formatCurrencyValuePtBr(volumeMetrics.totalWeightKg)} kg
+              </span>
+            </div>
+
+            <div className="bg-sky-50/80 border border-sky-200 rounded px-2 py-1 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[9px] font-bold text-sky-900 uppercase">
+                  QTD. VOLUMES*
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyQuickField(
+                      "Qtd. Volumes",
+                      String(volumeMetrics.volumesQty)
+                    )
+                  }
+                  title="Copiar Qtd. Volumes para Etapa 4 da Translovato"
+                  className="text-sky-700 hover:text-sky-950"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                </button>
+              </div>
+              <span className="text-xs font-mono font-extrabold text-sky-950">
+                {volumeMetrics.volumesQty} vol.
+              </span>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-0.5">
+                <label className="text-[9px] font-bold text-slate-600 uppercase">
+                  ALTURA (M)*
+                </label>
+                {volumeMetrics.heightM > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyQuickField(
+                        "Altura (m)",
+                        formatMetersPtBr(volumeMetrics.heightM, 4)
+                      )
+                    }
+                    className="text-sky-700 hover:text-sky-950"
+                    title="Copiar Altura em metros"
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={heightMInput}
+                onChange={(e) => setHeightMInput(e.target.value)}
+                placeholder="2,28"
+                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-0.5">
+                <label className="text-[9px] font-bold text-slate-600 uppercase">
+                  LARGURA (M)*
+                </label>
+                {volumeMetrics.widthM > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyQuickField(
+                        "Largura (m)",
+                        formatMetersPtBr(volumeMetrics.widthM, 4)
+                      )
+                    }
+                    className="text-sky-700 hover:text-sky-950"
+                    title="Copiar Largura em metros"
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={widthMInput}
+                onChange={(e) => setWidthMInput(e.target.value)}
+                placeholder="1,13"
+                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-0.5">
+                <label className="text-[9px] font-bold text-slate-600 uppercase">
+                  PROFUNDIDADE (M)*
+                </label>
+                {volumeMetrics.depthM > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyQuickField(
+                        "Profundidade (m)",
+                        formatMetersPtBr(volumeMetrics.depthM, 4)
+                      )
+                    }
+                    className="text-sky-700 hover:text-sky-950"
+                    title="Copiar Profundidade em metros"
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={depthMInput}
+                onChange={(e) => setDepthMInput(e.target.value)}
+                placeholder="0,04"
+                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Linha 1: Transportadora, CEP, Qtd, Produto na Resposta, Unitário e VALOR DA NF (Unit. × Qtd) */}
       <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
-        <div className="col-span-2 sm:col-span-3">
+        <div className="col-span-2 sm:col-span-2">
           <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
             Transportadora
           </label>
           <select
             value={carrierName}
             onChange={(e) => setCarrierName(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-slate-900"
           >
             {CARRIER_PRESETS.map((c) => (
               <option key={c} value={c}>
@@ -357,7 +989,7 @@ export function FreightQuoteBuilderCard({
                   setCepError(null);
                 }
               }}
-              placeholder="48289-000"
+              placeholder="75115-660"
               className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900"
             />
             {lookingUpCep && (
@@ -379,13 +1011,13 @@ export function FreightQuoteBuilderCard({
             max={999}
             value={quantityInput}
             onChange={(e) => setQuantityInput(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
+            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
           />
         </div>
 
-        <div className="col-span-2 sm:col-span-3">
+        <div className="col-span-2 sm:col-span-2">
           <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-            Produto / Potência na Resposta
+            Produto / Potência
           </label>
           <input
             type="text"
@@ -396,17 +1028,69 @@ export function FreightQuoteBuilderCard({
           />
         </div>
 
-        <div className="col-span-2 sm:col-span-2">
+        <div className="col-span-1 sm:col-span-2">
           <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-            Valor Anúncio (R$)
+            Preço Unit. (R$)
           </label>
           <input
             type="text"
             inputMode="decimal"
-            value={productInvoiceInput}
-            onChange={(e) => setProductInvoiceInput(e.target.value)}
+            value={unitPriceInput}
+            onChange={(e) => setUnitPriceInput(e.target.value)}
             placeholder="856,99"
-            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900"
+            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono text-slate-900"
+          />
+        </div>
+
+        <div className="col-span-1 sm:col-span-2">
+          <div className="flex items-center justify-between mb-0.5">
+            <label
+              className="text-[10px] font-bold text-sky-900"
+              title="Valor da NF na Cotação 1 (Unitário × Qtd). Digite aqui se quiser sobrescrever manualmente para Kits."
+            >
+              VALOR DA NF* (Cot.1)
+            </label>
+            <div className="flex items-center gap-1">
+              {volumeMetrics.isInvoiceOverridden && (
+                <button
+                  type="button"
+                  onClick={() => setInvoiceOverrideInput("")}
+                  title="Voltar para cálculo automático (Preço Unit. × Qtd)"
+                  className="text-amber-700 hover:text-amber-950"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                </button>
+              )}
+              {volumeMetrics.effectiveInvoiceValueRs > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyQuickField(
+                      "Valor da NF (Cot. 1)",
+                      formatCurrencyValuePtBr(volumeMetrics.effectiveInvoiceValueRs)
+                    )
+                  }
+                  title="Copiar Valor da NF (Cot. 1) para Etapa 4 da Translovato"
+                  className="text-sky-700 hover:text-sky-950"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </div>
+          </div>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={
+              invoiceOverrideInput !== ""
+                ? invoiceOverrideInput
+                : volumeMetrics.calculatedInvoiceValueRs > 0
+                ? formatCurrencyValuePtBr(volumeMetrics.calculatedInvoiceValueRs)
+                : ""
+            }
+            onChange={(e) => setInvoiceOverrideInput(e.target.value)}
+            placeholder="856,99"
+            className="w-full rounded-lg border border-sky-400 bg-white px-2 py-1.5 text-xs font-mono font-extrabold text-sky-950"
           />
         </div>
       </div>
@@ -436,7 +1120,7 @@ export function FreightQuoteBuilderCard({
             inputMode="numeric"
             value={deliveryDays}
             onChange={(e) => setDeliveryDays(e.target.value)}
-            placeholder="13"
+            placeholder="06"
             className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
           />
         </div>
@@ -457,12 +1141,17 @@ export function FreightQuoteBuilderCard({
         <div className="bg-emerald-50/80 border border-emerald-200 rounded-lg px-2 py-1 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1">
             <span className="text-[9px] font-bold text-emerald-800 uppercase">
-              NF Cheia (Auto)
+              NF Cheia (Cot.2)
             </span>
             {calc.fullInvoiceValue > 0 && (
               <button
                 type="button"
-                onClick={handleCopyFullInvoice}
+                onClick={() =>
+                  void copyQuickField(
+                    "NF Cheia (Cot. 2)",
+                    formatCurrencyValuePtBr(calc.fullInvoiceValue)
+                  )
+                }
                 title="Copiar valor da NF Cheia para fazer a Cotação 2 na Translovato"
                 className="text-emerald-700 hover:text-emerald-950"
               >
@@ -531,12 +1220,14 @@ export function FreightQuoteBuilderCard({
         </div>
       </div>
 
-      {/* Feedback de salvamento + Ações */}
+      {/* Feedback de salvamento / API + Ações */}
       {saveMessage && (
         <div
           className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border ${
             saveMessage.type === "success"
               ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+              : saveMessage.type === "info"
+              ? "bg-sky-50 border-sky-200 text-sky-950"
               : "bg-rose-50 border-rose-200 text-rose-900"
           }`}
         >

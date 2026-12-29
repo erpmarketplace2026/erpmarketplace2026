@@ -1,6 +1,8 @@
 import type {
   CepAddressInfo,
+  DimensionUnitInput,
   FreightIntentDetection,
+  TranslovatoQuoteApiPayload,
 } from "./cep-and-freight";
 
 export interface MlQuestionItemContextDto {
@@ -15,9 +17,30 @@ export interface MlQuestionItemContextDto {
   shippingModeLabel: string | null;
   freeShipping: boolean;
   erpProductId: string | null;
+  erpProductCode?: string | null;
+  erpProductSku?: string | null;
   erpProductName: string | null;
   erpWeightGrams: number | null;
+  erpWidth?: number | null;
+  erpHeight?: number | null;
+  erpDepth?: number | null;
+  erpDimensionUnit?: DimensionUnitInput | null;
   erpDimensionsLabel: string | null;
+}
+
+export interface ErpFreightProductOptionDto {
+  id: string;
+  code: string;
+  sku: string;
+  name: string;
+  brand: string | null;
+  productType: string;
+  width: number | null;
+  height: number | null;
+  depth: number | null;
+  dimensionUnit: DimensionUnitInput;
+  weightGrams: number;
+  suggestedPrice: number;
 }
 
 export interface MlQuestionDto {
@@ -30,6 +53,7 @@ export interface MlQuestionDto {
   dateCreated: string;
   buyerId: number | null;
   buyerName: string | null;
+  buyerNickname?: string | null;
   buyerFirstName: string | null;
   answerText: string | null;
   answerDateCreated: string | null;
@@ -217,6 +241,60 @@ export async function apiDeleteFreightQuote(
 ): Promise<{ success: true; message: string }> {
   const res = await fetch(`/api/perguntas/quotes?id=${encodeURIComponent(id)}`, {
     method: "DELETE",
+  });
+  return parseJson(res);
+}
+
+export async function apiFetchErpFreightProducts(): Promise<{
+  success: true;
+  products: ErpFreightProductOptionDto[];
+}> {
+  const res = await fetch("/api/perguntas/erp-products", { cache: "no-store" });
+  return parseJson(res);
+}
+
+export interface TranslovatoAutoQuoteRequestDto {
+  destinationCep: string;
+  destinationUf?: string | null;
+  destinationCity?: string | null;
+  invoiceValueRs: number;
+  totalWeightKg: number;
+  volumesQty: number;
+  heightM: number;
+  widthM: number;
+  depthM: number;
+  productClassification?: string | null;
+  erpProductCode?: string | null;
+  erpProductSku?: string | null;
+}
+
+export interface TranslovatoAutoQuoteResponseDto {
+  success: true;
+  configured: boolean;
+  message: string;
+  quote1?: {
+    priceRs: number;
+    deliveryBusinessDays: number;
+    quoteCode: string | null;
+    cubageM3?: number | null;
+    cubedWeightKg?: number | null;
+  };
+  quote2?: {
+    fullInvoiceValueRs: number;
+    priceRs: number;
+    quoteCode: string | null;
+  };
+  suggestedInformedAmountRs?: number;
+  previewPayloadQuote1: TranslovatoQuoteApiPayload;
+}
+
+export async function apiQuoteTranslovato(
+  payload: TranslovatoAutoQuoteRequestDto
+): Promise<TranslovatoAutoQuoteResponseDto> {
+  const res = await fetch("/api/perguntas/carriers/translovato", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
   return parseJson(res);
 }

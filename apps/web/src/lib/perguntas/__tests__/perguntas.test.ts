@@ -3,15 +3,21 @@ import test from "node:test";
 import {
   buildFreightAnswerText,
   buildFreightQuotesCsv,
+  buildTranslovatoQuotePayload,
+  calculateTranslovatoVolumeMetrics,
   calculateTwoStepFreightQuote,
+  convertDimensionToMeters,
   DEFAULT_QUICK_REPLY_TEMPLATES,
+  DEFAULT_TRANSLOVATO_COMPANY,
   detectFreightIntent,
   extractBuyerFirstName,
   extractCepFromQuestionText,
   extractDefaultQuoteProductLabel,
+  formatCustomerDisplayForSheet,
   formatStateUfFull,
   getGreetingByBrazilHour,
   interpolateQuickReplyTemplate,
+  replaceGreetingBuyerFirstName,
 } from "../cep-and-freight";
 
 test("Perguntas: detecta CEP em múltiplos formatos e intenção de frete (caso real da placa solar)", () => {
@@ -35,6 +41,39 @@ test("Perguntas: detecta CEP em múltiplos formatos e intenção de frete (caso 
 test("Perguntas: monta resposta completa de cotação de frete com singular/plural, horário e interpola templates", () => {
   const firstName = extractBuyerFirstName("Fernando Silva");
   assert.equal(firstName, "Fernando");
+
+  // Nunca deve usar apelidos/códigos do ML como SORA1605827 na saudação!
+  assert.equal(extractBuyerFirstName("SORA1605827"), "");
+  assert.equal(extractBuyerFirstName("SA20240814160055"), "");
+  assert.equal(extractBuyerFirstName("HELDERDOUGLAS", { isNicknameOnly: true }), "");
+
+  // Se o operador colar "Rafael Soares (SORA1605827)" direto do ML, extrai só "Rafael"!
+  assert.equal(extractBuyerFirstName("Rafael Soares (SORA1605827)"), "Rafael");
+  assert.equal(
+    formatCustomerDisplayForSheet({
+      realOrTypedName: "Rafael Soares (SORA1605827)",
+      nickname: "SORA1605827",
+    }),
+    "Rafael Soares (SORA1605827)"
+  );
+
+  // Sem nome preenchido -> "Bom dia! O valor..." (sem código estranho)
+  const answerNoName = buildFreightAnswerText({
+    greeting: "Bom dia",
+    buyerFirstName: "",
+    quantity: 1,
+    productLabel: "600W",
+    cep: "35455310",
+    uf: "MG",
+    city: "Itabirito",
+    freightPriceRs: "209,00",
+    deliveryBusinessDays: "7",
+  });
+  assert.ok(answerNoName.startsWith("Bom dia! O valor do frete de 01 módulo 600W"));
+
+  // E ao digitar "Rafael Soares" no campo rápido, atualiza o rascunho ao vivo para "Bom dia Rafael!"
+  const liveUpdated = replaceGreetingBuyerFirstName(answerNoName, "Rafael Soares");
+  assert.ok(liveUpdated.startsWith("Bom dia Rafael! O valor do frete de 01 módulo 600W"));
 
   // Saudação automática por horário de Brasília (UTC-3)
   assert.equal(getGreetingByBrazilHour(new Date("2026-12-29T12:00:00Z")), "Bom dia"); // 09:00 BRT
@@ -148,4 +187,65 @@ test("Perguntas: calcula cotação em 2 etapas (NF cheia + 5% + arredondamento) 
 
   assert.ok(csv.startsWith("\uFEFF"));
   assert.ok(csv.includes("29/11/2026;Translovato;Vanessa (VANASEIXAS);01 placa;48289000;Mata de São João;BA - Bahia;856,99;199,06;13;;1.056,05;199,00;15BEAFB7E5;208,95;209,00"));
+});
+
+test("Perguntas: calcula métricas da Etapa 4 Translovato (cm/mm -> metros, × Qtd e payload Etapas 1, 2 e 4)", () => {
+  assert.equal(convertDimensionToMeters(227.8, "cm"), 2.278);
+  assert.equal(convertDimensionToMeters(1134, "mm"), 1.134);
+  assert.equal(convertDimensionToMeters(0.035, "m"), 0.035);
+
+  // 4 placas solares de 600W: R$ 856,99 cada, 31.500g (31,5kg), 227,8 x 113,4 x 3,5 cm
+  const metrics = calculateTranslovatoVolumeMetrics({
+    quantity: 4,
+    unitPriceRs: 856.99,
+    unitWeightGrams: 31500,
+    unitHeight: 227.8,
+    unitWidth: 113.4,
+    unitDepth: 3.5,
+    dimensionUnit: "cm",
+  });
+
+  assert.equal(metrics.volumesQty, 4);
+  assert.equal(metrics.calculatedInvoiceValueRs, 3427.96);
+  assert.equal(metrics.effectiveInvoiceValueRs, 3427.96);
+  assert.equal(metrics.totalWeightKg, 126);
+  assert.equal(metrics.heightM, 2.278);
+  assert.equal(metrics.widthM, 1.134);
+  assert.equal(metrics.depthM, 0.035);
+  assert.equal(metrics.totalCubageM3, 0.3617);
+
+  // Override manual de Valor da NF (caso o anúncio já seja um Kit)
+  const kitOverride = calculateTranslovatoVolumeMetrics({
+    quantity: 2,
+    unitPriceRs: 1700,
+    invoiceOverrideRs: "1.700,00",
+    unitWeightGrams: 31500,
+  });
+  assert.equal(kitOverride.isInvoiceOverridden, true);
+  assert.equal(kitOverride.effectiveInvoiceValueRs, 1700);
+  assert.equal(kitOverride.totalWeightKg, 63);
+
+  // Payload completo Etapas 1, 2 e 4 para API Translovato
+  const payload = buildTranslovatoQuotePayload({
+    destinationCep: "75115-660",
+    destinationUf: "GO",
+    destinationCity: "Anápolis",
+    invoiceValueRs: metrics.effectiveInvoiceValueRs,
+    totalWeightKg: metrics.totalWeightKg,
+    volumesQty: metrics.volumesQty,
+    heightM: metrics.heightM,
+    widthM: metrics.widthM,
+    depthM: metrics.depthM,
+    erpProductCode: "MOD-600W",
+  });
+
+  assert.equal(payload.sender.cnpj, DEFAULT_TRANSLOVATO_COMPANY.senderCnpjDigits);
+  assert.equal(payload.sender.collectCep, "88075000");
+  assert.equal(payload.recipient.redispatch, false);
+  assert.equal(payload.recipient.document, DEFAULT_TRANSLOVATO_COMPANY.senderCnpjDigits);
+  assert.equal(payload.recipient.deliveryCep, "75115660");
+  assert.equal(payload.cargo.invoiceValueRs, 3427.96);
+  assert.equal(payload.cargo.totalWeightKg, 126);
+  assert.equal(payload.cargo.volumes[0].quantity, 4);
+  assert.equal(payload.cargo.volumes[0].heightM, 2.278);
 });

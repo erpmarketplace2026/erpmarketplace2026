@@ -17,17 +17,27 @@ const ML_API_BASE = "https://api.mercadolibre.com";
 const OVERDUE_THRESHOLD_MS = 60 * 60 * 1000; // > 1 hora sem resposta = atrasada
 const RECENT_UNANSWERED_WINDOW_MS = 30 * 24 * 60 * 60 * 1000; // 30 dias (espelha o painel "A responder" do ML)
 const BUYER_CACHE_TTL_MS = 30 * 60 * 1000;
-const buyerNameCache = new Map<string, { fullName: string; expiresAt: number }>();
+interface ResolvedBuyerIdentity {
+  realFullName: string | null;
+  nickname: string | null;
+}
 
-async function resolveBuyerName(
+const buyerNameCache = new Map<
+  string,
+  { identity: ResolvedBuyerIdentity; expiresAt: number }
+>();
+
+async function resolveBuyerIdentity(
   buyerId: number | null,
   token: string
-): Promise<string | null> {
-  if (!buyerId || !Number.isFinite(buyerId)) return null;
+): Promise<ResolvedBuyerIdentity> {
+  if (!buyerId || !Number.isFinite(buyerId)) {
+    return { realFullName: null, nickname: null };
+  }
   const key = String(buyerId);
   const cached = buyerNameCache.get(key);
   if (cached && cached.expiresAt > Date.now()) {
-    return cached.fullName;
+    return cached.identity;
   }
 
   try {
@@ -39,21 +49,24 @@ async function resolveBuyerName(
     });
     if (res.ok) {
       const json = await res.json().catch(() => null);
-      const full =
+      const realFull =
         [json?.first_name, json?.last_name].filter(Boolean).join(" ").trim() ||
-        (json?.nickname ? String(json.nickname).trim() : "");
-      if (full) {
-        buyerNameCache.set(key, {
-          fullName: full,
-          expiresAt: Date.now() + BUYER_CACHE_TTL_MS,
-        });
-        return full;
-      }
+        null;
+      const nick = json?.nickname ? String(json.nickname).trim() : null;
+      const identity: ResolvedBuyerIdentity = {
+        realFullName: realFull,
+        nickname: nick,
+      };
+      buyerNameCache.set(key, {
+        identity,
+        expiresAt: Date.now() + BUYER_CACHE_TTL_MS,
+      });
+      return identity;
     }
   } catch {
     // Silencioso
   }
-  return null;
+  return { realFullName: null, nickname: null };
 }
 
 export async function GET(request: NextRequest) {
@@ -248,13 +261,11 @@ export async function GET(request: NextRequest) {
               .eq("organization_id", auth.organizationId)
               .in("user_product_id", upIds)
           : Promise.resolve({ data: [] }),
-        linkedProdIds.length > 0
-          ? admin
-              .from("erp_products")
-              .select("id, name, sku, width, height, depth, dimension_unit, weight_grams")
-              .eq("organization_id", auth.organizationId)
-              .in("id", linkedProdIds)
-          : Promise.resolve({ data: [] }),
+        admin
+          .from("erp_products")
+          .select("id, code, name, sku, width, height, depth, dimension_unit, weight_grams, status")
+          .eq("organization_id", auth.organizationId)
+          .neq("status", "inactive"),
       ]);
 
       const skuByUpId = new Map<string, string>(
@@ -262,9 +273,13 @@ export async function GET(request: NextRequest) {
           .filter((v: any) => v.sku)
           .map((v: any) => [String(v.user_product_id), String(v.sku)])
       );
-      const erpById = new Map<string, any>(
-        (erpProdsRes.data ?? []).map((p: any) => [String(p.id), p])
-      );
+      const erpById = new Map<string, any>();
+      const erpByCodeOrSku = new Map<string, any>();
+      for (const p of erpProdsRes.data ?? []) {
+        erpById.set(String(p.id), p);
+        if (p.code) erpByCodeOrSku.set(String(p.code).trim().toUpperCase(), p);
+        if (p.sku) erpByCodeOrSku.set(String(p.sku).trim().toUpperCase(), p);
+      }
       const linkByMlb = new Map<string, any>(
         (linksRes.data ?? []).map((l: any) => [
           String(l.external_listing_id).toUpperCase(),
@@ -334,27 +349,37 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      // Anexa dimensões e peso do produto ERP vinculado (base para cotação futura na transportadora!)
+      // Anexa dimensões e peso do produto ERP vinculado (por vínculo explícito ou match de SKU/Código)
       for (const [mlb, ctxItem] of Array.from(itemContextByMlb.entries())) {
         const link = linkByMlb.get(mlb);
-        if (link?.product_id) {
-          const erp = erpById.get(String(link.product_id));
-          if (erp) {
-            ctxItem.erpProductId = String(erp.id);
-            ctxItem.erpProductName = String(erp.name);
-            ctxItem.erpWeightGrams =
-              erp.weight_grams != null ? Number(erp.weight_grams) : null;
-            if (erp.width || erp.height || erp.depth) {
-              ctxItem.erpDimensionsLabel = `${erp.width || 0}×${erp.height || 0}×${
-                erp.depth || 0
-              } ${erp.dimension_unit || "cm"}`;
-            }
+        const skuKey = ctxItem.sku ? ctxItem.sku.trim().toUpperCase() : "";
+        const erp =
+          (link?.product_id ? erpById.get(String(link.product_id)) : null) ??
+          (skuKey ? erpByCodeOrSku.get(skuKey) : null) ??
+          null;
+
+        if (erp) {
+          ctxItem.erpProductId = String(erp.id);
+          ctxItem.erpProductCode = erp.code ? String(erp.code) : null;
+          ctxItem.erpProductSku = erp.sku ? String(erp.sku) : null;
+          ctxItem.erpProductName = String(erp.name);
+          ctxItem.erpWeightGrams =
+            erp.weight_grams != null ? Number(erp.weight_grams) : null;
+          ctxItem.erpWidth = erp.width != null ? Number(erp.width) : null;
+          ctxItem.erpHeight = erp.height != null ? Number(erp.height) : null;
+          ctxItem.erpDepth = erp.depth != null ? Number(erp.depth) : null;
+          ctxItem.erpDimensionUnit =
+            erp.dimension_unit === "mm" ? "mm" : "cm";
+          if (erp.width || erp.height || erp.depth) {
+            ctxItem.erpDimensionsLabel = `${erp.width || 0}×${erp.height || 0}×${
+              erp.depth || 0
+            } ${erp.dimension_unit || "cm"}`;
           }
         }
       }
     }
 
-    // Resolve nomes dos compradores (apenas dos 25 primeiros ou em cache para manter latência ultra-baixa)
+    // Resolve identidade dos compradores (separa nome real vs apelido/nickname do ML!)
     const uniqueBuyerTokens = new Map<number, string>();
     for (const q of rawQuestions.slice(0, 30)) {
       const bId = Number(q.raw?.from?.id || 0);
@@ -362,11 +387,11 @@ export async function GET(request: NextRequest) {
         uniqueBuyerTokens.set(bId, q.token);
       }
     }
-    const buyerNames = new Map<number, string | null>();
+    const buyerIdentities = new Map<number, ResolvedBuyerIdentity>();
     await Promise.all(
       Array.from(uniqueBuyerTokens.entries()).map(async ([bId, tok]) => {
-        const name = await resolveBuyerName(bId, tok);
-        buyerNames.set(bId, name);
+        const identity = await resolveBuyerIdentity(bId, tok);
+        buyerIdentities.set(bId, identity);
       })
     );
 
@@ -382,7 +407,23 @@ export async function GET(request: NextRequest) {
         nowMs - createdMs > OVERDUE_THRESHOLD_MS;
 
       const buyerId = raw.from?.id ? Number(raw.from.id) : null;
-      const buyerName = buyerId ? buyerNames.get(buyerId) ?? null : null;
+      const fromRealName =
+        [raw.from?.first_name, raw.from?.last_name]
+          .filter(Boolean)
+          .join(" ")
+          .trim() || null;
+      const resolved = buyerId ? buyerIdentities.get(buyerId) : undefined;
+      const realFullName = fromRealName || resolved?.realFullName || null;
+      const buyerNickname =
+        (raw.from?.nickname ? String(raw.from.nickname).trim() : null) ||
+        resolved?.nickname ||
+        null;
+      // Para exibição na fila mostra o nome real (se existir) ou o apelido;
+      // mas buyerFirstName NUNCA recebe o apelido (evita "Bom dia Sora1605827!")
+      const buyerName = realFullName || buyerNickname || null;
+      const buyerFirstName = realFullName
+        ? extractBuyerFirstName(realFullName)
+        : "";
 
       const item = itemContextByMlb.get(itemId) ?? {
         itemId,
@@ -411,7 +452,8 @@ export async function GET(request: NextRequest) {
         dateCreated,
         buyerId,
         buyerName,
-        buyerFirstName: extractBuyerFirstName(buyerName),
+        buyerNickname,
+        buyerFirstName,
         answerText: raw.answer?.text ? String(raw.answer.text) : null,
         answerDateCreated: raw.answer?.date_created
           ? String(raw.answer.date_created)

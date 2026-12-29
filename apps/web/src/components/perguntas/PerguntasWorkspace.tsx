@@ -21,12 +21,16 @@ import {
   ShoppingBag,
   Trash2,
   Truck,
+  User,
 } from "lucide-react";
 import { Header } from "@/components/layout/Header";
 import {
   DEFAULT_QUICK_REPLY_TEMPLATES,
+  extractBuyerFirstName,
   extractDefaultQuoteProductLabel,
+  formatCustomerDisplayForSheet,
   interpolateQuickReplyTemplate,
+  replaceGreetingBuyerFirstName,
   type QuickReplyTemplate,
 } from "@/lib/perguntas/cep-and-freight";
 import {
@@ -46,6 +50,7 @@ import { FreightQuotesSheetTab } from "./FreightQuotesSheetTab";
 type ChannelTab = "mercadolivre" | "shopee" | "planilha";
 
 const CUSTOM_TEMPLATES_STORAGE_KEY = "erp_perguntas_custom_templates_v1";
+const KNOWN_BUYER_NAMES_STORAGE_KEY = "erp_perguntas_known_buyer_names_v1";
 
 function formatBRL(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";
@@ -108,12 +113,23 @@ export function PerguntasWorkspace() {
   const [shopeeFreightDraft, setShopeeFreightDraft] =
     useState<FreightQuoteDraftSnapshot | null>(null);
 
+  // Memória local de nomes reais dos compradores (apelido ML -> nome real digitado, ex: SORA1605827 -> Rafael Soares)
+  const [knownBuyerNames, setKnownBuyerNames] = useState<Record<string, string>>({});
+  const [mlCustomBuyerName, setMlCustomBuyerName] = useState<string>("");
+
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) setCustomTemplates(parsed);
+      }
+      const rawBuyers = window.localStorage.getItem(KNOWN_BUYER_NAMES_STORAGE_KEY);
+      if (rawBuyers) {
+        const parsedBuyers = JSON.parse(rawBuyers);
+        if (parsedBuyers && typeof parsedBuyers === "object") {
+          setKnownBuyerNames(parsedBuyers);
+        }
       }
     } catch {
       // Ignora erro de storage
@@ -180,10 +196,84 @@ export function PerguntasWorkspace() {
   const activeQuestion: MlQuestionDto | null =
     visibleMlQuestions[activeIdx] ?? visibleMlQuestions[0] ?? null;
 
+  const activeBuyerMemoryKey = useMemo(() => {
+    if (!activeQuestion) return "";
+    if (activeQuestion.buyerNickname) {
+      return `nick:${activeQuestion.buyerNickname.toUpperCase()}`;
+    }
+    if (activeQuestion.buyerId) {
+      return `id:${activeQuestion.buyerId}`;
+    }
+    return `q:${activeQuestion.id}`;
+  }, [activeQuestion]);
+
   useEffect(() => {
     setAnswerText(activeQuestion?.answerText ?? "");
     setConfirmSendOpen(false);
-  }, [activeQuestion?.id, activeQuestion?.answerText]);
+    if (!activeQuestion) {
+      setMlCustomBuyerName("");
+      return;
+    }
+    const remembered = activeBuyerMemoryKey
+      ? knownBuyerNames[activeBuyerMemoryKey] || ""
+      : "";
+    setMlCustomBuyerName(remembered || activeQuestion.buyerFirstName || "");
+  }, [
+    activeQuestion?.id,
+    activeQuestion?.answerText,
+    activeQuestion?.buyerFirstName,
+    activeBuyerMemoryKey,
+    knownBuyerNames,
+  ]);
+
+  const effectiveMlFirstName = useMemo(
+    () =>
+      extractBuyerFirstName(mlCustomBuyerName) ||
+      extractBuyerFirstName(activeQuestion?.buyerFirstName) ||
+      "",
+    [mlCustomBuyerName, activeQuestion?.buyerFirstName]
+  );
+
+  const effectiveMlSheetCustomerName = useMemo(
+    () =>
+      formatCustomerDisplayForSheet({
+        realOrTypedName: mlCustomBuyerName || activeQuestion?.buyerFirstName || null,
+        nickname: activeQuestion?.buyerNickname || activeQuestion?.buyerName || null,
+      }),
+    [
+      mlCustomBuyerName,
+      activeQuestion?.buyerFirstName,
+      activeQuestion?.buyerNickname,
+      activeQuestion?.buyerName,
+    ]
+  );
+
+  const handleMlBuyerNameChange = (rawInput: string) => {
+    setMlCustomBuyerName(rawInput);
+    // Atualiza ao vivo a saudação da caixa de resposta se já houver um rascunho montado!
+    setAnswerText((curr) => replaceGreetingBuyerFirstName(curr, rawInput));
+
+    if (activeBuyerMemoryKey) {
+      const clean = rawInput.replace(/\([^)]*\)/g, " ").trim();
+      setKnownBuyerNames((prev) => {
+        const next = { ...prev };
+        if (clean) {
+          next[activeBuyerMemoryKey] = clean;
+        } else {
+          delete next[activeBuyerMemoryKey];
+        }
+        try {
+          window.localStorage.setItem(
+            KNOWN_BUYER_NAMES_STORAGE_KEY,
+            JSON.stringify(next)
+          );
+        } catch {
+          // Ignora
+        }
+        return next;
+      });
+    }
+  };
 
   const persistCustomTemplates = useCallback((updated: QuickReplyTemplate[]) => {
     setCustomTemplates(updated);
@@ -608,10 +698,31 @@ export function PerguntasWorkspace() {
                 <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-slate-600">
-                          {activeQuestion.buyerName || "Comprador Mercado Livre"}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className="text-xs font-bold text-slate-600"
+                          title="Apelido público retornado pela API do Mercado Livre (a API oculta o nome completo antes da compra por LGPD)"
+                        >
+                          {activeQuestion.buyerNickname ||
+                            activeQuestion.buyerName ||
+                            "Comprador ML"}
                         </span>
+                        <div className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/70 px-2 py-0.5">
+                          <User className="w-3 h-3 text-sky-700 shrink-0" />
+                          <input
+                            type="text"
+                            value={mlCustomBuyerName}
+                            onChange={(e) => handleMlBuyerNameChange(e.target.value)}
+                            placeholder="Nome p/ resposta (ex: Rafael)"
+                            title="Digite ou cole o nome do cliente (ex: 'Rafael' ou 'Rafael Soares'). Na resposta vai sempre só o 1º nome!"
+                            className="bg-transparent text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none w-44"
+                          />
+                          {effectiveMlFirstName && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-bold">
+                              → {effectiveMlFirstName}
+                            </span>
+                          )}
+                        </div>
                         <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
                           {activeQuestion.storeName}
                         </span>
@@ -648,13 +759,18 @@ export function PerguntasWorkspace() {
                     channel="mercadolivre"
                     initialCep={activeQuestion.freightIntent.detectedCep}
                     initialQuantity={activeQuestion.freightIntent.detectedQuantity}
-                    buyerName={activeQuestion.buyerName}
-                    buyerFirstName={activeQuestion.buyerFirstName}
+                    buyerName={effectiveMlSheetCustomerName}
+                    buyerFirstName={effectiveMlFirstName}
                     defaultProductLabel={activeQuestion.item.title}
                     listingPriceRs={activeQuestion.item.activePriceRs}
                     listingItemId={activeQuestion.itemId}
                     questionId={activeQuestion.id}
+                    erpProductId={activeQuestion.item.erpProductId}
                     erpWeightGrams={activeQuestion.item.erpWeightGrams}
+                    erpWidth={activeQuestion.item.erpWidth}
+                    erpHeight={activeQuestion.item.erpHeight}
+                    erpDepth={activeQuestion.item.erpDepth}
+                    erpDimensionUnit={activeQuestion.item.erpDimensionUnit}
                     erpDimensionsLabel={activeQuestion.item.erpDimensionsLabel}
                     onApplyAnswerText={(txt) => setAnswerText(txt)}
                     onDraftChange={setMlFreightDraft}
@@ -672,7 +788,7 @@ export function PerguntasWorkspace() {
                         const applyMlTemplate = () =>
                           setAnswerText(
                             interpolateQuickReplyTemplate(tpl.body, {
-                              buyerFirstName: activeQuestion.buyerFirstName,
+                              buyerFirstName: effectiveMlFirstName,
                               quantity:
                                 mlFreightDraft?.quantity ??
                                 activeQuestion.freightIntent.detectedQuantity ??
@@ -973,7 +1089,20 @@ export function PerguntasWorkspace() {
                         >
                           <div className="flex items-center justify-between gap-1 text-[10px]">
                             <span className="font-bold text-slate-700 truncate">
-                              {q.buyerName || q.itemId}
+                              {(() => {
+                                const qKey = q.buyerNickname
+                                  ? `nick:${q.buyerNickname.toUpperCase()}`
+                                  : q.buyerId
+                                  ? `id:${q.buyerId}`
+                                  : `q:${q.id}`;
+                                const known = knownBuyerNames[qKey];
+                                return (
+                                  formatCustomerDisplayForSheet({
+                                    realOrTypedName: known || q.buyerFirstName || null,
+                                    nickname: q.buyerNickname || q.buyerName || null,
+                                  }) || q.itemId
+                                );
+                              })()}
                             </span>
                             <span className="text-slate-400 shrink-0">
                               {formatRelativeTimePtBr(q.dateCreated)}
@@ -1089,7 +1218,7 @@ export function PerguntasWorkspace() {
               <FreightQuoteBuilderCard
                 channel="shopee"
                 buyerName={shopeeBuyerName}
-                buyerFirstName={shopeeBuyerName}
+                buyerFirstName={extractBuyerFirstName(shopeeBuyerName)}
                 defaultProductLabel=""
                 onApplyAnswerText={(txt) => setShopeeDraftText(txt)}
                 onDraftChange={setShopeeFreightDraft}
@@ -1101,7 +1230,7 @@ export function PerguntasWorkspace() {
                   const applyShopeeTemplate = () =>
                     setShopeeDraftText(
                       interpolateQuickReplyTemplate(tpl.body, {
-                        buyerFirstName: shopeeBuyerName,
+                        buyerFirstName: extractBuyerFirstName(shopeeBuyerName),
                         quantity: shopeeFreightDraft?.quantity ?? 1,
                         productLabel: shopeeFreightDraft?.productLabel ?? "",
                         cep: shopeeFreightDraft?.cep ?? null,
