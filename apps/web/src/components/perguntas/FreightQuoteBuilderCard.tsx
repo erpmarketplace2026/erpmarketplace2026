@@ -46,6 +46,7 @@ import {
 
 const DEFAULT_ERP_PRODUCT_STORAGE_KEY = "erp_perguntas_default_erp_product_id_v1";
 const PRODUCT_CLASS_STORAGE_KEY = "erp_perguntas_translovato_product_class_v1";
+const DELIVERY_BUFFER_DAYS_STORAGE_KEY = "erp_perguntas_delivery_buffer_days_v1";
 
 export interface FreightQuoteDraftSnapshot {
   carrierName: string;
@@ -156,6 +157,7 @@ export function FreightQuoteBuilderCard({
   // Etapa 1 — Somente produtos (cot. 1)
   const [freightQuote1Input, setFreightQuote1Input] = useState<string>("");
   const [deliveryDays, setDeliveryDays] = useState<string>("07");
+  const [deliveryBufferDays, setDeliveryBufferDays] = useState<number>(1);
   const [quote1Code, setQuote1Code] = useState<string>("");
 
   // Etapa 2 — NF cheia (cot. 2)
@@ -185,6 +187,13 @@ export function FreightQuoteBuilderCard({
       const savedClass = window.localStorage.getItem(PRODUCT_CLASS_STORAGE_KEY);
       if (savedClass && savedClass.trim()) {
         setProductClassification(savedClass);
+      }
+      const savedBuffer = window.localStorage.getItem(DELIVERY_BUFFER_DAYS_STORAGE_KEY);
+      if (savedBuffer !== null) {
+        const parsedBuffer = Number(savedBuffer);
+        if (Number.isInteger(parsedBuffer) && parsedBuffer >= 0 && parsedBuffer <= 15) {
+          setDeliveryBufferDays(parsedBuffer);
+        }
       }
     } catch {
       // Ignora erro de storage
@@ -430,6 +439,14 @@ export function FreightQuoteBuilderCard({
   }, [informedOverride, calc.suggestedInformedAmount]);
 
   const activeQuoteCode = (quote2Code.trim() || quote1Code.trim() || "").toUpperCase();
+  const baseDeliveryDaysNum =
+    Number(String(deliveryDays || "").replace(/\D/g, "")) || 0;
+  const effectiveDeliveryDaysNum =
+    baseDeliveryDaysNum > 0 ? baseDeliveryDaysNum + deliveryBufferDays : 0;
+  const effectiveDeliveryDaysPadded =
+    effectiveDeliveryDaysNum > 0
+      ? String(effectiveDeliveryDaysNum).padStart(2, "0")
+      : "07";
   const effectiveKitLabel = formatFreightProductPhrase(
     quantityParts.quantity,
     productLabel.trim() ||
@@ -449,7 +466,7 @@ export function FreightQuoteBuilderCard({
         q2: calc.freightQuote2Amount,
         q2c: quote2Code.trim().toUpperCase(),
         inf: effectiveInformedAmount,
-        days: deliveryDays || "07",
+        days: effectiveDeliveryDaysPadded,
       }),
     [
       questionId,
@@ -462,7 +479,7 @@ export function FreightQuoteBuilderCard({
       calc.freightQuote2Amount,
       quote2Code,
       effectiveInformedAmount,
-      deliveryDays,
+      effectiveDeliveryDaysPadded,
     ]
   );
 
@@ -482,7 +499,7 @@ export function FreightQuoteBuilderCard({
       freightQuote2Amount: calc.freightQuote2Amount,
       quote2Code: quote2Code.trim() ? quote2Code.trim().toUpperCase() : null,
       freightPriceRs: effectiveInformedAmount,
-      deliveryBusinessDays: deliveryDays || "07",
+      deliveryBusinessDays: effectiveDeliveryDaysPadded,
       quoteCode: activeQuoteCode || null,
       savedSignature,
       currentSignature,
@@ -503,7 +520,7 @@ export function FreightQuoteBuilderCard({
     calc.freightQuote2Amount,
     quote2Code,
     effectiveInformedAmount,
-    deliveryDays,
+    effectiveDeliveryDaysPadded,
     activeQuoteCode,
     savedSignature,
     currentSignature,
@@ -609,7 +626,7 @@ export function FreightQuoteBuilderCard({
       uf: address?.uf ?? null,
       city: address?.city ?? null,
       freightPriceRs: effectiveInformedAmount,
-      deliveryBusinessDays: deliveryDays || "07",
+      deliveryBusinessDays: effectiveDeliveryDaysPadded,
       quoteCode: activeQuoteCode || null,
     });
   };
@@ -627,7 +644,6 @@ export function FreightQuoteBuilderCard({
     setSavingQuote(true);
     setSaveMessage(null);
     try {
-      const daysNum = Number(String(deliveryDays || "").replace(/\D/g, ""));
       const res = await apiSaveFreightQuote({
         channel,
         carrierName: carrierName || "Translovato",
@@ -646,7 +662,7 @@ export function FreightQuoteBuilderCard({
         productInvoiceValue: calc.productInvoiceValue,
         freightQuote1Amount: calc.freightQuote1Amount,
         deliveryBusinessDays:
-          Number.isFinite(daysNum) && daysNum > 0 ? daysNum : null,
+          effectiveDeliveryDaysNum > 0 ? effectiveDeliveryDaysNum : null,
         quote1Code: quote1Code.trim() || null,
         freightQuote2Amount: calc.freightQuote2Amount,
         quote2Code: quote2Code.trim() || null,
@@ -1325,17 +1341,49 @@ export function FreightQuoteBuilderCard({
         </div>
 
         <div>
-          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-            Prazo (d.ú.)
+          <label
+            className="block text-[10px] font-bold text-slate-600 mb-0.5"
+            title="Informe o prazo da transportadora e escolha a folga de segurança (+1 d.ú. padrão) para informar ao cliente"
+          >
+            Prazo Transp. (d.ú.)
           </label>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={deliveryDays}
-            onChange={(e) => setDeliveryDays(e.target.value)}
-            placeholder="06"
-            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
-          />
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              inputMode="numeric"
+              value={deliveryDays}
+              onChange={(e) => setDeliveryDays(e.target.value)}
+              placeholder="04"
+              className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-xs font-mono font-bold text-center text-slate-900"
+            />
+            <select
+              value={deliveryBufferDays}
+              onChange={(e) => {
+                const next = Number(e.target.value) || 0;
+                setDeliveryBufferDays(next);
+                try {
+                  window.localStorage.setItem(
+                    DELIVERY_BUFFER_DAYS_STORAGE_KEY,
+                    String(next)
+                  );
+                } catch {
+                  // Ignora
+                }
+              }}
+              title="Folga de segurança somada ao prazo da transportadora (salva como padrão)"
+              className="rounded-lg border border-sky-300 bg-sky-50 px-1 py-1.5 text-[11px] font-mono font-bold text-sky-900 shrink-0"
+            >
+              <option value={0}>+0</option>
+              <option value={1}>+1</option>
+              <option value={2}>+2</option>
+              <option value={3}>+3</option>
+            </select>
+          </div>
+          {effectiveDeliveryDaysNum > 0 && (
+            <span className="block text-[9px] text-sky-700 font-semibold mt-0.5">
+              Informar: {effectiveDeliveryDaysPadded} d.ú.
+            </span>
+          )}
         </div>
 
         <div>
