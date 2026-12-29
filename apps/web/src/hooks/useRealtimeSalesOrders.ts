@@ -34,6 +34,8 @@ function shouldRunAutoSync(): boolean {
 interface UseRealtimeSalesOrdersOptions {
   /** Chamado com debounce quando vendas entram ou mudam no Supabase Realtime */
   onSalesChange: () => void;
+  /** Ativa inscrição Supabase Realtime (desativar para modo 100% manual) */
+  enableRealtime?: boolean;
   /** Ativa auto-sync silencioso em background (a cada >= 10 min) quando há conta ML conectada */
   enableAutoSync?: boolean;
   onAutoSyncComplete?: (ordersUpserted: number) => void;
@@ -41,6 +43,7 @@ interface UseRealtimeSalesOrdersOptions {
 
 export function useRealtimeSalesOrders({
   onSalesChange,
+  enableRealtime = true,
   enableAutoSync = false,
   onAutoSyncComplete,
 }: UseRealtimeSalesOrdersOptions) {
@@ -72,6 +75,10 @@ export function useRealtimeSalesOrders({
 
   // 1. Canal Supabase Realtime em `public.ml_sales_orders` filtrado pelo tenant autenticado
   useEffect(() => {
+    if (!enableRealtime) {
+      setRealtimeConnected(false);
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     let activeChannel: ReturnType<typeof supabase.channel> | null = null;
     let unmounted = false;
@@ -137,7 +144,7 @@ export function useRealtimeSalesOrders({
         supabase.removeChannel(activeChannel);
       }
     };
-  }, [scheduleRefresh]);
+  }, [enableRealtime, scheduleRefresh]);
 
   // 2. Auto-sync leve com cooldown de 10 min (cobre ontem + hoje caso algum webhook atrase)
   const triggerSilentAutoSync = useCallback(async () => {

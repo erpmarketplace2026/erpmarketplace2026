@@ -79,6 +79,21 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Modo manual por padrão para economizar Fluid Active CPU na Vercel:
+  // responde 200 OK instantaneamente sem disparar chamadas externas ao ML em segundo plano.
+  // Para reativar sincronização automática em tempo real (ex.: plano Vercel Pro), defina ML_WEBHOOK_AUTO_SYNC=true.
+  if (process.env.ML_WEBHOOK_AUTO_SYNC !== "true") {
+    return NextResponse.json(
+      {
+        ok: true,
+        ignored: true,
+        reason: "manual_sync_mode",
+        topic: target.kind,
+      },
+      { status: 200 }
+    );
+  }
+
   try {
     if (target.kind === "order") {
       const outcome = await syncMercadoLivreSingleOrderBySeller({

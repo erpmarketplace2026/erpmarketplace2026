@@ -205,7 +205,9 @@ export default function GestaoDiariaVendasPage() {
     () => storeScopeAccounts.filter((s) => s.platform === "shopee"),
     [storeScopeAccounts]
   );
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
+  const [filtersDirty, setFiltersDirty] = useState<boolean>(false);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -249,6 +251,8 @@ export default function GestaoDiariaVendasPage() {
           throw new Error(json.error || "Falha ao carregar gestão diária de vendas.");
         }
         setData(json as MlSalesDashboardResponse);
+        setHasLoadedOnce(true);
+        setFiltersDirty(false);
       } catch (err) {
         if (!options?.silent) {
           setFeedback({
@@ -273,23 +277,30 @@ export default function GestaoDiariaVendasPage() {
     ]
   );
 
+  // Modo 100% manual (sob demanda): não carrega nem sincroniza automaticamente ao abrir ou trocar datas.
+  // Se o usuário já carregou um período e alterar algum filtro, sinaliza para clicar em "Carregar Período".
   useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
-
-  const hasOnlineMlAccount =
-    data.schemaReady && data.accounts.some((acc) => acc.status === "online");
+    if (hasLoadedOnce) {
+      setFiltersDirty(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isAllSales,
+    fromDate,
+    toDate,
+    sellerFilter,
+    statusFilter,
+    storeFilter,
+    analysisMode,
+    debouncedQuery,
+  ]);
 
   const { realtimeConnected, autoSyncing, lastLiveUpdateAt } = useRealtimeSalesOrders({
     onSalesChange: () => {
       loadDashboard({ silent: true });
     },
-    enableAutoSync: hasOnlineMlAccount,
-    onAutoSyncComplete: (upserted) => {
-      if (upserted > 0) {
-        loadDashboard({ silent: true });
-      }
-    },
+    enableRealtime: false,
+    enableAutoSync: false,
   });
 
   function handleSelectPreset(nextPreset: QuickDatePreset) {
@@ -431,59 +442,8 @@ export default function GestaoDiariaVendasPage() {
     }
   }
 
-  // Auto-backfill silencioso: se houver pedidos já enviados/entregues sem `shipped_at` salvo,
-  // reconcilia automaticamente na API do Mercado Livre (preservando 100% os marcados manualmente).
-  const autoBackfillDoneRef = useRef<boolean>(false);
-  useEffect(() => {
-    if (
-      autoBackfillDoneRef.current ||
-      loading ||
-      syncing ||
-      autoSyncing ||
-      !hasOnlineMlAccount ||
-      (data.backfillMissingShippedAtCount ?? 0) <= 0
-    ) {
-      return;
-    }
-    autoBackfillDoneRef.current = true;
-
-    (async () => {
-      setSyncing(true);
-      try {
-        const res = await fetch("/api/ml/sales/sync", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            from: isAllSales ? undefined : fromDate || todayBr,
-            to: isAllSales ? undefined : toDate || todayBr,
-            allSales: isAllSales,
-            analysisMode: "shipping_date",
-            reconcileShippingDates: true,
-          }),
-        });
-        const json = await res.json().catch(() => null);
-        if (res.ok && json?.success) {
-          markSalesSyncedNow();
-          await loadDashboard({ silent: true });
-        }
-      } catch {
-        // Silencioso para não bloquear operação
-      } finally {
-        setSyncing(false);
-      }
-    })();
-  }, [
-    loading,
-    syncing,
-    autoSyncing,
-    hasOnlineMlAccount,
-    data.backfillMissingShippedAtCount,
-    isAllSales,
-    fromDate,
-    toDate,
-    todayBr,
-    loadDashboard,
-  ]);
+  // Auto-backfill automático desativado para evitar consumo de CPU em segundo plano na Vercel.
+  // A reconciliação de datas de envio ocorre somente quando o usuário clica em "Sincronizar".
 
   const availableYears =
     data.availableYears && data.availableYears.length > 0
@@ -628,37 +588,21 @@ export default function GestaoDiariaVendasPage() {
                   MULTI-LOJA READ-ONLY
                 </span>
                 <span
-                  title={
-                    realtimeConnected
-                      ? "Conectado ao Supabase Realtime: novas vendas via Webhook entram automaticamente sem recarregar a página."
-                      : "Aguardando canal Realtime..."
-                  }
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-xs border text-[10px] font-bold ${
-                    realtimeConnected
-                      ? "bg-sky-50 border-sky-200 text-sky-800"
-                      : "bg-slate-100 border-slate-200 text-slate-600"
-                  }`}
+                  title="Modo Manual: nenhuma sincronização automática nem webhook de vendas roda em segundo plano, economizando CPU na Vercel."
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs border text-[10px] font-bold bg-slate-100 border-slate-300 text-slate-700"
                 >
-                  <Radio
-                    className={`w-3 h-3 ${
-                      realtimeConnected ? "text-emerald-600 animate-pulse" : "text-slate-400"
-                    }`}
-                  />
+                  <Radio className="w-3 h-3 text-slate-500" />
                   <span>
-                    {autoSyncing
-                      ? "Auto-Sync Ativo..."
-                      : realtimeConnected
-                      ? lastLiveUpdateAt
-                        ? `Ao Vivo · ${lastLiveUpdateAt}`
-                        : "Ao Vivo (Webhook + Realtime)"
-                      : "Modo Local"}
+                    {realtimeConnected && lastLiveUpdateAt
+                      ? `Manual · ${lastLiveUpdateAt}`
+                      : "Modo Manual (Sob Demanda)"}
                   </span>
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                Conciliação financeira completa (pós-taxas ML, frete + estornos promocionais),
-                filtros por <strong>Mês, Ano e Todas as Vendas</strong> e apuração exata por{" "}
-                <strong>Data de Envio</strong>.
+                Escolha o período desejado (Hoje, Mês, Ano ou Dia X ao Dia Y) e clique em{" "}
+                <strong>Carregar Período</strong> (banco) ou{" "}
+                <strong>Sincronizar ML</strong> (puxar vendas novas).
               </p>
             </div>
 
@@ -686,6 +630,21 @@ export default function GestaoDiariaVendasPage() {
 
               <button
                 type="button"
+                disabled={loading || syncing}
+                onClick={() => void loadDashboard()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-white text-xs font-bold transition-colors shadow-2xs"
+                title="Carrega as vendas já salvas no banco de dados para o período selecionado"
+              >
+                {loading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Search className="w-3.5 h-3.5" />
+                )}
+                {loading ? "Carregando..." : "Carregar Período"}
+              </button>
+
+              <button
+                type="button"
                 disabled={syncing || autoSyncing}
                 onClick={handleSyncMercadoLivre}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-[#0F172A] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold transition-colors shadow-2xs"
@@ -699,10 +658,48 @@ export default function GestaoDiariaVendasPage() {
                   ? "Sincronizando Período..."
                   : activeStoreAccount
                   ? `Sincronizar ${activeStoreAccount.account_name}`
-                  : "Sincronizar Todas as Lojas"}
+                  : "Sincronizar ML (Período)"}
               </button>
             </div>
           </div>
+
+          {!hasLoadedOnce && !loading && (
+            <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-sky-950">
+              <div className="space-y-0.5">
+                <strong className="font-bold block">
+                  Carregamento sob demanda ativado (zero consumo automático)
+                </strong>
+                <span className="text-sky-900">
+                  Selecione abaixo as datas ou o mês desejado e clique em{" "}
+                  <strong>Carregar Período</strong> (vendas já salvas no banco) ou{" "}
+                  <strong>Sincronizar ML (Período)</strong> (buscar vendas novas na API do Mercado Livre).
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadDashboard()}
+                className="px-3.5 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold shrink-0"
+              >
+                Carregar Período Agora
+              </button>
+            </div>
+          )}
+
+          {hasLoadedOnce && filtersDirty && !loading && !syncing && (
+            <div className="px-3.5 py-2 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-between gap-3 text-xs text-amber-950">
+              <span>
+                <strong>Filtros alterados:</strong> clique em{" "}
+                <strong>Carregar Período</strong> (ou <strong>Sincronizar ML</strong>) para atualizar os dados na tela.
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadDashboard()}
+                className="px-3 py-1 rounded bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold shrink-0"
+              >
+                Carregar Agora
+              </button>
+            </div>
+          )}
 
           {/* Alertas de Migrations SQL no Supabase */}
           {!data.schemaReady && (
