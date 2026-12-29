@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildFreightAnswerText,
+  buildFreightQuotesCsv,
+  calculateTwoStepFreightQuote,
   detectFreightIntent,
   extractBuyerFirstName,
   extractCepFromQuestionText,
+  formatStateUfFull,
   interpolateQuickReplyTemplate,
 } from "../cep-and-freight";
 
@@ -53,4 +56,43 @@ test("Perguntas: monta resposta padrão de cotação de frete da transportadora 
   );
   assert.ok(tpl.includes("Carlos!"));
   assert.ok(tpl.includes("Central WKX90"));
+});
+
+test("Perguntas: calcula cotação em 2 etapas (NF cheia + 5% + arredondamento) e gera CSV exato da planilha", () => {
+  // Caso real da planilha do usuário (Vanessa / Translovato / 01 placa / BA)
+  const calc = calculateTwoStepFreightQuote({
+    productInvoiceValue: 856.99,
+    freightQuote1Amount: 199.06,
+    freightQuote2Amount: 199.0,
+    marginPct: 5,
+  });
+
+  assert.equal(calc.fullInvoiceValue, 1056.05);
+  assert.equal(calc.freightWithMarginAmount, 208.95);
+  assert.equal(calc.suggestedInformedAmount, 209);
+  assert.equal(formatStateUfFull("BA"), "BA - Bahia");
+
+  const csv = buildFreightQuotesCsv([
+    {
+      quoteDate: "2026-11-29",
+      carrierName: "Translovato",
+      customerName: "Vanessa (VANASEIXAS)",
+      kitLabel: "01 placa",
+      cep: "48289000",
+      city: "Mata de São João",
+      stateUf: "BA",
+      productInvoiceValue: 856.99,
+      freightQuote1Amount: 199.06,
+      deliveryBusinessDays: 13,
+      quote1Code: null,
+      fullInvoiceValue: calc.fullInvoiceValue,
+      freightQuote2Amount: 199.0,
+      quote2Code: "15BEAFB7E5",
+      freightWithMarginAmount: calc.freightWithMarginAmount,
+      freightInformedAmount: calc.suggestedInformedAmount,
+    },
+  ]);
+
+  assert.ok(csv.startsWith("\uFEFF"));
+  assert.ok(csv.includes("29/11/2026;Translovato;Vanessa (VANASEIXAS);01 placa;48289000;Mata de São João;BA - Bahia;856,99;199,06;13;;1.056,05;199,00;15BEAFB7E5;208,95;209,00"));
 });

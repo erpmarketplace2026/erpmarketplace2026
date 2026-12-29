@@ -10,6 +10,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  FileSpreadsheet,
   Hash,
   Loader2,
   MessageSquare,
@@ -34,8 +35,9 @@ import {
   type ShopeeQuestionsResponseDto,
 } from "@/lib/perguntas/perguntas-client";
 import { FreightQuoteBuilderCard } from "./FreightQuoteBuilderCard";
+import { FreightQuotesSheetTab } from "./FreightQuotesSheetTab";
 
-type ChannelTab = "mercadolivre" | "shopee";
+type ChannelTab = "mercadolivre" | "shopee" | "planilha";
 
 const CUSTOM_TEMPLATES_STORAGE_KEY = "erp_perguntas_custom_templates_v1";
 
@@ -86,6 +88,7 @@ export function PerguntasWorkspace() {
   const [shopeeError, setShopeeError] = useState<string | null>(null);
   const [shopeeDraftText, setShopeeDraftText] = useState<string>("");
   const [shopeeBuyerName, setShopeeBuyerName] = useState<string>("");
+  const [quotesRefreshSignal, setQuotesRefreshSignal] = useState<number>(0);
 
   // Respostas rápidas (padrão + personalizadas salvas localmente)
   const [customTemplates, setCustomTemplates] = useState<QuickReplyTemplate[]>([]);
@@ -299,33 +302,51 @@ export function PerguntasWorkspace() {
                 </span>
               )}
             </button>
-          </div>
 
-          <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={channel === "mercadolivre" ? mlLoading : shopeeLoading}
-              onClick={() =>
-                channel === "mercadolivre"
-                  ? void loadMlQuestions()
-                  : void loadShopeeQuestions()
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold disabled:opacity-50"
+              onClick={() => {
+                setChannel("planilha");
+                setFeedback(null);
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-extrabold border transition-all ${
+                channel === "planilha"
+                  ? "bg-emerald-700 text-white border-emerald-800 shadow-xs"
+                  : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+              }`}
             >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${
-                  (channel === "mercadolivre" ? mlLoading : shopeeLoading)
-                    ? "animate-spin"
-                    : ""
-                }`}
-              />
-              <span>
-                {channel === "mercadolivre"
-                  ? "Atualizar Perguntas ML"
-                  : "Atualizar Chat Shopee"}
-              </span>
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Planilha de Cotações</span>
             </button>
           </div>
+
+          {channel !== "planilha" && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={channel === "mercadolivre" ? mlLoading : shopeeLoading}
+                onClick={() =>
+                  channel === "mercadolivre"
+                    ? void loadMlQuestions()
+                    : void loadShopeeQuestions()
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    (channel === "mercadolivre" ? mlLoading : shopeeLoading)
+                      ? "animate-spin"
+                      : ""
+                  }`}
+                />
+                <span>
+                  {channel === "mercadolivre"
+                    ? "Atualizar Perguntas ML"
+                    : "Atualizar Chat Shopee"}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Feedback Global */}
@@ -565,12 +586,18 @@ export function PerguntasWorkspace() {
 
                   {/* Cotador / Gerador de Resposta de Frete (sempre pronto para CEP) */}
                   <FreightQuoteBuilderCard
+                    channel="mercadolivre"
                     initialCep={activeQuestion.freightIntent.detectedCep}
+                    buyerName={activeQuestion.buyerName}
                     buyerFirstName={activeQuestion.buyerFirstName}
                     defaultProductLabel={activeQuestion.item.title}
+                    listingPriceRs={activeQuestion.item.activePriceRs}
+                    listingItemId={activeQuestion.itemId}
+                    questionId={activeQuestion.id}
                     erpWeightGrams={activeQuestion.item.erpWeightGrams}
                     erpDimensionsLabel={activeQuestion.item.erpDimensionsLabel}
                     onApplyAnswerText={(txt) => setAnswerText(txt)}
+                    onQuoteSaved={() => setQuotesRefreshSignal((n) => n + 1)}
                   />
 
                   {/* Respostas Rápidas */}
@@ -923,9 +950,12 @@ export function PerguntasWorkspace() {
               </div>
 
               <FreightQuoteBuilderCard
+                channel="shopee"
+                buyerName={shopeeBuyerName}
                 buyerFirstName={shopeeBuyerName}
                 defaultProductLabel=""
                 onApplyAnswerText={(txt) => setShopeeDraftText(txt)}
+                onQuoteSaved={() => setQuotesRefreshSignal((n) => n + 1)}
               />
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -968,6 +998,13 @@ export function PerguntasWorkspace() {
               </div>
             </div>
           </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* ABA 3: PLANILHA DE COTAÇÕES (HISTÓRICO 16 COLUNAS + EXPORT CSV)  */}
+        {/* ================================================================ */}
+        {channel === "planilha" && (
+          <FreightQuotesSheetTab refreshSignal={quotesRefreshSignal} />
         )}
       </main>
     </div>

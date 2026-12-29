@@ -133,3 +133,90 @@ export async function apiLookupCep(cep: string): Promise<{
   });
   return parseJson(res);
 }
+
+export interface FreightQuoteLogDto {
+  id: string;
+  quoteDate: string;
+  channel: "mercadolivre" | "shopee" | "manual" | string;
+  carrierName: string;
+  customerName: string | null;
+  kitLabel: string;
+  cep: string;
+  city: string | null;
+  stateUf: string | null;
+  listingItemId: string | null;
+  questionId: number | null;
+  productInvoiceValue: number;
+  freightQuote1Amount: number;
+  deliveryBusinessDays: number | null;
+  quote1Code: string | null;
+  fullInvoiceValue: number;
+  freightQuote2Amount: number;
+  quote2Code: string | null;
+  marginPct: number;
+  freightWithMarginAmount: number;
+  freightInformedAmount: number;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface CreateFreightQuotePayload {
+  quoteDate?: string;
+  channel?: "mercadolivre" | "shopee" | "manual";
+  carrierName: string;
+  customerName?: string | null;
+  kitLabel: string;
+  cep: string;
+  city?: string | null;
+  stateUf?: string | null;
+  listingItemId?: string | null;
+  questionId?: number | null;
+  productInvoiceValue: number;
+  freightQuote1Amount: number;
+  deliveryBusinessDays?: number | null;
+  quote1Code?: string | null;
+  freightQuote2Amount: number;
+  quote2Code?: string | null;
+  marginPct?: number;
+  freightInformedAmount?: number;
+  notes?: string | null;
+}
+
+export async function apiFetchFreightQuotes(params?: {
+  search?: string;
+  carrier?: string;
+  dateFrom?: string;
+  dateTo?: string;
+}): Promise<{
+  success: true;
+  migrationPending?: boolean;
+  quotes: FreightQuoteLogDto[];
+}> {
+  const sp = new URLSearchParams();
+  if (params?.search) sp.set("search", params.search);
+  if (params?.carrier && params.carrier !== "all") sp.set("carrier", params.carrier);
+  if (params?.dateFrom) sp.set("dateFrom", params.dateFrom);
+  if (params?.dateTo) sp.set("dateTo", params.dateTo);
+  const res = await fetch(`/api/perguntas/quotes?${sp.toString()}`, { cache: "no-store" });
+  return parseJson(res);
+}
+
+export async function apiSaveFreightQuote(
+  payload: CreateFreightQuotePayload
+): Promise<{ success: true; quote: FreightQuoteLogDto; message: string }> {
+  const res = await fetch("/api/perguntas/quotes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseJson(res);
+}
+
+export async function apiDeleteFreightQuote(
+  id: string
+): Promise<{ success: true; message: string }> {
+  const res = await fetch(`/api/perguntas/quotes?id=${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  return parseJson(res);
+}

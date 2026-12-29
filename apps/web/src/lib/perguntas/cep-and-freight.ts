@@ -276,3 +276,188 @@ export function interpolateQuickReplyTemplate(
     )
     .replace(/\{cotacao_sufixo\}/g, quoteSuffix);
 }
+
+export const CARRIER_PRESETS = [
+  "Translovato",
+  "EJL",
+  "LTSL (Parceira EJL) - para BA / SE / AL",
+] as const;
+
+const UF_NAMES: Record<string, string> = {
+  AC: "Acre",
+  AL: "Alagoas",
+  AP: "Amapá",
+  AM: "Amazonas",
+  BA: "Bahia",
+  CE: "Ceará",
+  DF: "Distrito Federal",
+  ES: "Espírito Santo",
+  GO: "Goiás",
+  MA: "Maranhão",
+  MT: "Mato Grosso",
+  MS: "Mato Grosso do Sul",
+  MG: "Minas Gerais",
+  PA: "Pará",
+  PB: "Paraíba",
+  PR: "Paraná",
+  PE: "Pernambuco",
+  PI: "Piauí",
+  RJ: "Rio de Janeiro",
+  RN: "Rio Grande do Norte",
+  RS: "Rio Grande do Sul",
+  RO: "Rondônia",
+  RR: "Roraima",
+  SC: "Santa Catarina",
+  SP: "São Paulo",
+  SE: "Sergipe",
+  TO: "Tocantins",
+};
+
+export function formatStateUfFull(uf?: string | null): string {
+  if (!uf) return "";
+  const clean = uf.trim().toUpperCase();
+  if (clean.includes(" - ")) return clean;
+  const full = UF_NAMES[clean];
+  return full ? `${clean} - ${full}` : clean;
+}
+
+export function parsePtBrMoney(raw: string | number | null | undefined): number {
+  if (typeof raw === "number") return Number.isFinite(raw) && raw >= 0 ? raw : 0;
+  if (raw == null) return 0;
+  const s = String(raw).trim().replace(/^R\$\s*/i, "");
+  if (!s) return 0;
+  // Se contém vírgula, assume pt-BR (ponto = milhar, vírgula = decimal)
+  const normalized = s.includes(",") ? s.replace(/\./g, "").replace(",", ".") : s;
+  const num = Number(normalized);
+  return Number.isFinite(num) && num >= 0 ? num : 0;
+}
+
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+export interface TwoStepFreightCalcResult {
+  productInvoiceValue: number;
+  freightQuote1Amount: number;
+  fullInvoiceValue: number;
+  freightQuote2Amount: number;
+  marginPct: number;
+  freightWithMarginAmount: number;
+  suggestedInformedAmount: number;
+}
+
+/**
+ * Calcula o fluxo de cotação em 2 etapas da planilha operacional:
+ * 1) NF Cheia = Valor do Anúncio (somente produtos) + Frete Cot. 1
+ * 2) Frete + 5% = (Frete Cot. 2 se informado, senão Cot. 1) × (1 + margem%)
+ * 3) Frete informado ao cliente = arredondado para cima para o próximo real inteiro (Math.ceil)
+ */
+export function calculateTwoStepFreightQuote(params: {
+  productInvoiceValue: number;
+  freightQuote1Amount: number;
+  freightQuote2Amount: number;
+  marginPct?: number;
+}): TwoStepFreightCalcResult {
+  const productVal = round2(Math.max(0, Number(params.productInvoiceValue) || 0));
+  const q1 = round2(Math.max(0, Number(params.freightQuote1Amount) || 0));
+  const q2 = round2(Math.max(0, Number(params.freightQuote2Amount) || 0));
+  const marginPct = Math.max(0, Math.min(100, Number(params.marginPct ?? 5) || 0));
+
+  const fullInvoiceValue = round2(productVal + q1);
+  const baseFreight = q2 > 0 ? q2 : q1;
+  const freightWithMarginAmount = round2(baseFreight * (1 + marginPct / 100));
+  const suggestedInformedAmount =
+    freightWithMarginAmount > 0 ? Math.ceil(freightWithMarginAmount) : 0;
+
+  return {
+    productInvoiceValue: productVal,
+    freightQuote1Amount: q1,
+    fullInvoiceValue,
+    freightQuote2Amount: q2,
+    marginPct,
+    freightWithMarginAmount,
+    suggestedInformedAmount,
+  };
+}
+
+export interface FreightQuoteCsvRow {
+  quoteDate: string;
+  carrierName: string;
+  customerName: string | null;
+  kitLabel: string;
+  cep: string;
+  city: string | null;
+  stateUf: string | null;
+  productInvoiceValue: number;
+  freightQuote1Amount: number;
+  deliveryBusinessDays: number | null;
+  quote1Code: string | null;
+  fullInvoiceValue: number;
+  freightQuote2Amount: number;
+  quote2Code: string | null;
+  freightWithMarginAmount: number;
+  freightInformedAmount: number;
+}
+
+function escapeCsvCell(val: string | number | null | undefined): string {
+  const s = val == null ? "" : String(val);
+  if (/[;"\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function formatDateBr(isoDate: string): string {
+  const m = String(isoDate || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return isoDate || "";
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+export function buildFreightQuotesCsv(rows: FreightQuoteCsvRow[]): string {
+  const headers = [
+    "Data",
+    "TRANSPORTADORA",
+    "Cliente",
+    "KIT",
+    "CEP",
+    "CIDADE",
+    "ESTADO",
+    "Valor da nota - Somente produtos (R$)",
+    "FRETE R$ somente produtos (cot. 1)",
+    "Prazo de entrega - Dias Uteis",
+    "Numero Cotacao (cot. 1)",
+    "Valor da nota - Anuncio + FRETE (R$)",
+    "FRETE NF cheia (cot. 2) (R$)",
+    "Numero Cotacao (cot. 2)",
+    "VALOR (R$) FRETE (cot. 2 + 5%)",
+    "Frete informado ao Cliente (R$)",
+  ];
+
+  const lines = [headers.map(escapeCsvCell).join(";")];
+  for (const r of rows) {
+    lines.push(
+      [
+        formatDateBr(r.quoteDate),
+        r.carrierName,
+        r.customerName ?? "",
+        r.kitLabel,
+        r.cep.replace(/\D/g, ""),
+        r.city ?? "",
+        formatStateUfFull(r.stateUf),
+        formatCurrencyValuePtBr(r.productInvoiceValue),
+        formatCurrencyValuePtBr(r.freightQuote1Amount),
+        r.deliveryBusinessDays != null ? String(r.deliveryBusinessDays) : "",
+        r.quote1Code ?? "",
+        formatCurrencyValuePtBr(r.fullInvoiceValue),
+        formatCurrencyValuePtBr(r.freightQuote2Amount),
+        r.quote2Code ?? "",
+        formatCurrencyValuePtBr(r.freightWithMarginAmount),
+        formatCurrencyValuePtBr(r.freightInformedAmount),
+      ]
+        .map(escapeCsvCell)
+        .join(";")
+    );
+  }
+  // BOM UTF-8 para o Excel no Windows abrir acentos e R$ corretamente
+  return `\uFEFF${lines.join("\r\n")}`;
+}
