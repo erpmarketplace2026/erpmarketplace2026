@@ -51,6 +51,8 @@ export interface MlQuestionsResponseDto {
     totalFreightQuestions: number;
     totalOverdue: number;
     totalLoaded: number;
+    hiddenOldCount?: number;
+    hiddenDeletedCount?: number;
   };
   questions: MlQuestionDto[];
   errors: Array<{ sellerId: string; accountName: string; message: string }>;
@@ -92,11 +94,13 @@ export async function apiFetchMlQuestions(params: {
   status?: "UNANSWERED" | "ANSWERED" | "ALL";
   sellerId?: string;
   limit?: number;
+  includeOld?: boolean;
 }): Promise<MlQuestionsResponseDto> {
   const sp = new URLSearchParams();
   if (params.status) sp.set("status", params.status);
   if (params.sellerId && params.sellerId !== "all") sp.set("sellerId", params.sellerId);
   if (params.limit) sp.set("limit", String(params.limit));
+  if (params.includeOld) sp.set("includeOld", "true");
   const res = await fetch(`/api/perguntas/ml?${sp.toString()}`, { cache: "no-store" });
   return parseJson<MlQuestionsResponseDto>(res);
 }

@@ -69,6 +69,7 @@ export function PerguntasWorkspace() {
   );
   const [mlSellerFilter, setMlSellerFilter] = useState<string>("all");
   const [onlyFreightFilter, setOnlyFreightFilter] = useState<boolean>(false);
+  const [includeOldMl, setIncludeOldMl] = useState<boolean>(false);
   const [activeIdx, setActiveIdx] = useState<number>(0);
 
   const [answerText, setAnswerText] = useState<string>("");
@@ -117,6 +118,7 @@ export function PerguntasWorkspace() {
         status: mlStatusFilter,
         sellerId: mlSellerFilter,
         limit: 50,
+        includeOld: includeOldMl,
       });
       setMlData(res);
       setActiveIdx(0);
@@ -127,7 +129,7 @@ export function PerguntasWorkspace() {
     } finally {
       setMlLoading(false);
     }
-  }, [mlStatusFilter, mlSellerFilter]);
+  }, [mlStatusFilter, mlSellerFilter, includeOldMl]);
 
   const loadShopeeQuestions = useCallback(async () => {
     setShopeeLoading(true);
@@ -414,6 +416,29 @@ export function PerguntasWorkspace() {
                     Só Cotações de Frete / CEP ({mlData?.summary.totalFreightQuestions ?? 0})
                   </span>
                 </label>
+
+                {mlStatusFilter === "UNANSWERED" && (
+                  <label
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                    title="O painel do Mercado Livre exibe apenas perguntas pendentes dos últimos 30 dias. Marque para ver também perguntas antigas (> 30 dias)."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={includeOldMl}
+                      onChange={(e) => {
+                        setIncludeOldMl(e.target.checked);
+                        setActiveIdx(0);
+                      }}
+                      className="rounded border-slate-400 text-slate-800"
+                    />
+                    <span>
+                      Incluir antigas (&gt; 30d)
+                      {!includeOldMl && (mlData?.summary.hiddenOldCount ?? 0) > 0
+                        ? ` (${mlData?.summary.hiddenOldCount})`
+                        : ""}
+                    </span>
+                  </label>
+                )}
               </div>
 
               {/* Progresso da fila + Anterior / Seguinte */}

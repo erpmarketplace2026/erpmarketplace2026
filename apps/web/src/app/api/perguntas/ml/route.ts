@@ -15,6 +15,7 @@ export const dynamic = "force-dynamic";
 
 const ML_API_BASE = "https://api.mercadolibre.com";
 const OVERDUE_THRESHOLD_MS = 60 * 60 * 1000; // > 1 hora sem resposta = atrasada
+const RECENT_UNANSWERED_WINDOW_MS = 30 * 24 * 60 * 60 * 1000; // 30 dias (espelha o painel "A responder" do ML)
 const BUYER_CACHE_TTL_MS = 30 * 60 * 1000;
 const buyerNameCache = new Map<string, { fullName: string; expiresAt: number }>();
 
@@ -64,6 +65,7 @@ export async function GET(request: NextRequest) {
   const sp = request.nextUrl.searchParams;
   const statusParam = (sp.get("status") || "UNANSWERED").toUpperCase();
   const sellerFilter = sp.get("sellerId")?.trim() || "all";
+  const includeOld = sp.get("includeOld") === "true";
   const limitParam = Math.min(50, Math.max(5, Number(sp.get("limit") || 50) || 50));
 
   try {
@@ -84,6 +86,9 @@ export async function GET(request: NextRequest) {
       raw: any;
     }> = [];
     const errors: Array<{ sellerId: string; accountName: string; message: string }> = [];
+    let hiddenDeletedCount = 0;
+    let hiddenOldCount = 0;
+    const nowMs = Date.now();
 
     await Promise.all(
       targetAccounts.map(async (acc) => {
@@ -102,12 +107,13 @@ export async function GET(request: NextRequest) {
           return;
         }
 
+        // Busca sempre DESC (mais recentes primeiro) para nunca perder perguntas novas quando há histórico antigo
         const qs = new URLSearchParams({
           seller_id: acc.seller_id,
           api_version: "4",
           limit: String(limitParam),
           sort_fields: "date_created",
-          sort_types: statusParam === "UNANSWERED" ? "ASC" : "DESC",
+          sort_types: "DESC",
         });
         if (statusParam === "UNANSWERED" || statusParam === "ANSWERED") {
           qs.set("status", statusParam);
@@ -140,6 +146,19 @@ export async function GET(request: NextRequest) {
           const data = await res.json().catch(() => null);
           const list = Array.isArray(data?.questions) ? data.questions : [];
           for (const q of list) {
+            // Sempre oculta perguntas removidas do anúncio (o ML retorna mesmo com status=UNANSWERED)
+            if (q?.deleted_from_listing === true) {
+              hiddenDeletedCount += 1;
+              continue;
+            }
+            // Para "Sem Resposta", filtra os últimos 30 dias por padrão (espelha o contador "A responder" do ML)
+            if (statusParam === "UNANSWERED" && !includeOld && q?.date_created) {
+              const createdMs = new Date(String(q.date_created)).getTime();
+              if (Number.isFinite(createdMs) && nowMs - createdMs > RECENT_UNANSWERED_WINDOW_MS) {
+                hiddenOldCount += 1;
+                continue;
+              }
+            }
             rawQuestions.push({
               sellerId: acc.seller_id,
               storeName: acc.account_name,
@@ -157,6 +176,15 @@ export async function GET(request: NextRequest) {
         }
       })
     );
+
+    // Ordena fila de pendentes da mais antiga para a mais recente (prioridade SLA, igual ao painel do ML)
+    if (statusParam === "UNANSWERED") {
+      rawQuestions.sort((a, b) => {
+        const ta = new Date(String(a.raw?.date_created || 0)).getTime();
+        const tb = new Date(String(b.raw?.date_created || 0)).getTime();
+        return ta - tb;
+      });
+    }
 
     // Enriquece todos os `item_id` em lote pelo Supabase local (`ml_sale_options`, `ml_variations`, `my_listings`, `erp_listing_links`, `erp_products`)
     const distinctItemIds = Array.from(
@@ -342,7 +370,6 @@ export async function GET(request: NextRequest) {
       })
     );
 
-    const nowMs = Date.now();
     const questions: MlQuestionDto[] = rawQuestions.map(({ sellerId, storeName, raw }) => {
       const itemId = String(raw.item_id || "").toUpperCase();
       const text = String(raw.text || "").trim();
@@ -400,6 +427,8 @@ export async function GET(request: NextRequest) {
       totalFreightQuestions: questions.filter((q) => q.freightIntent.isFreightQuestion).length,
       totalOverdue: questions.filter((q) => q.isOverdue).length,
       totalLoaded: questions.length,
+      hiddenOldCount,
+      hiddenDeletedCount,
     };
 
     return NextResponse.json({
