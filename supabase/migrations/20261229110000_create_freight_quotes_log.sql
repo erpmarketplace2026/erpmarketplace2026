@@ -3,7 +3,7 @@
 -- Tabela leve (~0.5 KB/registro), multi-tenant com RLS estrito
 -- ============================================================================
 
-CREATE TABLE public.freight_quotes_log (
+CREATE TABLE IF NOT EXISTS public.freight_quotes_log (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id uuid NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
   quote_date date NOT NULL DEFAULT CURRENT_DATE,
@@ -32,28 +32,22 @@ CREATE TABLE public.freight_quotes_log (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE INDEX idx_freight_quotes_log_org_date
+CREATE INDEX IF NOT EXISTS idx_freight_quotes_log_org_date
   ON public.freight_quotes_log (organization_id, quote_date DESC, created_at DESC);
 
-CREATE INDEX idx_freight_quotes_log_org_cep
+CREATE INDEX IF NOT EXISTS idx_freight_quotes_log_org_cep
   ON public.freight_quotes_log (organization_id, cep);
 
 ALTER TABLE public.freight_quotes_log ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY freight_quotes_log_select_org
+DROP POLICY IF EXISTS "freight_quotes_log_tenant_select" ON public.freight_quotes_log;
+CREATE POLICY "freight_quotes_log_tenant_select"
   ON public.freight_quotes_log
   FOR SELECT
   TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1
-      FROM public.organization_members om
-      WHERE om.organization_id = freight_quotes_log.organization_id
-        AND om.user_id = auth.uid()
-    )
-  );
+  USING (organization_id = public.get_current_user_org_id());
 
-REVOKE ALL ON TABLE public.freight_quotes_log FROM anon, authenticated;
+REVOKE ALL ON TABLE public.freight_quotes_log FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.freight_quotes_log TO authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.freight_quotes_log TO service_role;
 
