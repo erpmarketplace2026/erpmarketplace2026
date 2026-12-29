@@ -2442,14 +2442,12 @@ export async function listOrganizationPricingListings(params: {
         ? ctx.formulaDefByVersionRowId.get(activeProfileDef.formulaVersionId) ?? null
         : null;
 
-    // 3. Resolve Preço selecionado (Promoção ativa como padrão, alternável para Preço Cheio)
-    const preferPriceMode =
-      (override?.preferred_price_mode as "active_promo" | "base_full" | undefined) ??
-      "active_promo";
+    // 3. Regra de negócio: sempre calcula e exibe a margem pelo preço real de venda
+    // (preço da campanha quando houver promoção ativa; preço cheio quando não houver campanha).
     const priceSel = resolveListingPriceForSimulation({
       basePriceRs: payload.basePriceRs,
       promoPriceRs: payload.promoPriceRs,
-      preferMode: preferPriceMode,
+      preferMode: "active_promo",
     });
     const activePriceStr = priceSel.promoPriceRs ?? priceSel.baseFullPriceRs;
 

@@ -297,8 +297,8 @@ export function ListingSimulationDrawer({
 
     setMode("price_to_margin");
     setSelectedProfileId(fallbackProfileId);
-    setPriceMode(listing.hasActivePromotion ? listing.selectedPriceMode : "active_promo");
-    setPriceInput(listing.selectedPriceRs);
+    setPriceMode(listing.hasActivePromotion ? "active_promo" : "base_full");
+    setPriceInput(listing.activePriceRs);
     setTargetMarginInput(
       listing.calculation.status === "ok" &&
         listing.calculation.marginPctOnNetRevenue
@@ -759,7 +759,7 @@ export function ListingSimulationDrawer({
         ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
         defaultProfileId: selectedProfileId || null,
         manualRebateRs: rebateInput || "0",
-        preferredPriceMode: listing.hasActivePromotion ? priceMode : "active_promo",
+        preferredPriceMode: "active_promo",
       });
       setCostOrigin("manual");
       setIpiOrigin("manual");

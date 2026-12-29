@@ -263,11 +263,6 @@ export function ListingsAndSimulatorTab({
               <span className="text-[10px] text-slate-400 line-through font-mono">
                 {formatCurrencyPtBr(row.baseFullPriceRs)}
               </span>
-              {row.selectedPriceMode === "base_full" && (
-                <span className="text-[9px] font-semibold text-amber-700">
-                  Simulando cheio
-                </span>
-              )}
             </div>
           )}
         </td>
