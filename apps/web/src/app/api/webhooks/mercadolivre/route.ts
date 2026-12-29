@@ -79,15 +79,19 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Modo manual por padrão para economizar Fluid Active CPU na Vercel:
-  // responde 200 OK instantaneamente sem disparar chamadas externas ao ML em segundo plano.
-  // Para reativar sincronização automática em tempo real (ex.: plano Vercel Pro), defina ML_WEBHOOK_AUTO_SYNC=true.
-  if (process.env.ML_WEBHOOK_AUTO_SYNC !== "true") {
+  // Economia de Fluid Active CPU na Vercel:
+  // - Vendas (`order`) e Envios (`shipment`) ficam em modo manual sob demanda (40-60 vendas/dia geravam ~500 chamadas/dia),
+  //   a menos que `ML_WEBHOOK_AUTO_SYNC=true` seja habilitado.
+  // - Anúncios (`item`) permanecem em TEMPO REAL para atualizar preço, campanha promocional e frete na Precificação!
+  if (
+    (target.kind === "order" || target.kind === "shipment") &&
+    process.env.ML_WEBHOOK_AUTO_SYNC !== "true"
+  ) {
     return NextResponse.json(
       {
         ok: true,
         ignored: true,
-        reason: "manual_sync_mode",
+        reason: "manual_sales_sync_mode",
         topic: target.kind,
       },
       { status: 200 }

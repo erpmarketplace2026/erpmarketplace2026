@@ -3,9 +3,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  BellRing,
   Calculator,
   CheckCircle2,
   Link2,
+  Radio,
   ShieldCheck,
   Sliders,
   TrendingDown,
@@ -13,6 +15,7 @@ import {
 import { Header } from "@/components/layout/Header";
 import { StoreScopeBar } from "@/components/stores/StoreScopeBar";
 import { useStoreScope, type StoreScopeAccount } from "@/hooks/useStoreScope";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import type { PricingOrgSettings } from "@/lib/pricing/feature-flag";
 import type {
   PricingListingRowDto,
@@ -87,6 +90,10 @@ export function PrecificacaoWorkspace({
   // Drawer de simulação do anúncio selecionado
   const [activeSimulatorRow, setActiveSimulatorRow] =
     useState<PricingListingRowDto | null>(null);
+
+  // Indicador de atualização em tempo real (via Webhook ML `items` -> Supabase Realtime em `ml_sale_options`)
+  const [realtimeLive, setRealtimeLive] = useState<boolean>(false);
+  const [lastRealtimeAlert, setLastRealtimeAlert] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -186,6 +193,49 @@ export function PrecificacaoWorkspace({
     profileFilter,
   ]);
 
+  // Escuta alterações em tempo real em `ml_sale_options` (quando o Webhook ML atualiza preço, promoção ou frete)
+  // Custo ZERO de CPU na Vercel enquanto nada muda — só recarrega quando um anúncio realmente muda no ML!
+  useEffect(() => {
+    const supabase = getSupabaseBrowserClient();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const channel = supabase
+      .channel(`pricing-ml-live-${initialSettings.organization_id.slice(0, 8)}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "ml_sale_options",
+          filter: `organization_id=eq.${initialSettings.organization_id}`,
+        },
+        (payload) => {
+          const updatedItemId = String((payload.new as any)?.item_id || "");
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => {
+            const hhmm = new Date().toLocaleTimeString("pt-BR", {
+              hour: "2-digit",
+              minute: "2-digit",
+            });
+            setLastRealtimeAlert(
+              updatedItemId
+                ? `Atualização em tempo real do Mercado Livre (${updatedItemId} às ${hhmm}) — margens recalculadas.`
+                : `Atualização em tempo real do Mercado Livre às ${hhmm} — margens recalculadas.`
+            );
+            void loadListings(pagination.page, pagination.pageSize);
+          }, 1200);
+        }
+      )
+      .subscribe((status) => {
+        setRealtimeLive(status === "SUBSCRIBED");
+      });
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      supabase.removeChannel(channel);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSettings.organization_id, pagination.page, pagination.pageSize]);
+
   const handleRefreshAll = async () => {
     await Promise.all([
       loadMetadata(),
@@ -206,12 +256,101 @@ export function PrecificacaoWorkspace({
           totalConsolidatedCount={summary.total}
           unitLabel="opções"
           rightSlot={
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-50 border border-sky-200 text-sky-900 text-[11px] font-bold">
-              <ShieldCheck className="w-3.5 h-3.5 text-sky-700" />
-              <span>Simulação somente leitura (zero escrita em ML/Shopee)</span>
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                title="Webhook ML ativo para anúncios: mudanças de preço, promoção ou frete atualizam a margem automaticamente"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-bold ${
+                  realtimeLive
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                    : "bg-slate-100 border-slate-200 text-slate-600"
+                }`}
+              >
+                <Radio
+                  className={`w-3.5 h-3.5 ${
+                    realtimeLive ? "text-emerald-600 animate-pulse" : "text-slate-400"
+                  }`}
+                />
+                <span>
+                  {realtimeLive
+                    ? "Tempo Real ML (Preço / Promo / Frete)"
+                    : "Monitorando ML"}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-50 border border-sky-200 text-sky-900 text-[11px] font-bold">
+                <ShieldCheck className="w-3.5 h-3.5 text-sky-700" />
+                <span>Simulação somente leitura (zero escrita em ML/Shopee)</span>
+              </span>
+            </div>
           }
         />
+
+        {/* Banner de Alerta Imediato: Prejuízo ou Margem Crítica (Vermelho) */}
+        {(summary.loss > 0 || summary.red > 0) && (
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-rose-950 shadow-2xs">
+            <div className="flex items-start gap-2.5">
+              <BellRing className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <strong className="font-bold">
+                  Alerta de Margem na Precificação:
+                </strong>{" "}
+                {summary.loss > 0 && (
+                  <span>
+                    <strong>{summary.loss}</strong> anúncio(s) em <strong>PREJUÍZO</strong>
+                  </span>
+                )}
+                {summary.loss > 0 && summary.red > 0 && " e "}
+                {summary.red > 0 && (
+                  <span>
+                    <strong>{summary.red}</strong> com margem abaixo de{" "}
+                    <strong>{initialSettings.semaphore_red_max_pct}%</strong> (Vermelho)
+                  </span>
+                )}
+                . Revise preço, campanha promocional ou frete quanto antes.
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {summary.loss > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("listings");
+                    setOnlyPending(false);
+                    setSemaphoreFilter("loss");
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold"
+                >
+                  Ver Prejuízos ({summary.loss})
+                </button>
+              )}
+              {summary.red > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("listings");
+                    setOnlyPending(false);
+                    setSemaphoreFilter("red");
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold"
+                >
+                  Ver Margem Baixa ({summary.red})
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {lastRealtimeAlert && (
+          <div className="px-3.5 py-2 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs text-emerald-900">
+            <span className="font-semibold">{lastRealtimeAlert}</span>
+            <button
+              type="button"
+              onClick={() => setLastRealtimeAlert(null)}
+              className="text-[11px] underline opacity-75 hover:opacity-100"
+            >
+              Fechar
+            </button>
+          </div>
+        )}
 
         {/* Strip de KPIs do Semáforo (Clicáveis para Filtrar Rápido) */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">

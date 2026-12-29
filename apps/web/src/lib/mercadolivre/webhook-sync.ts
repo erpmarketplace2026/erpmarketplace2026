@@ -751,13 +751,32 @@ export async function syncMercadoLivreOrderByShipment(params: {
   });
 }
 
+const ITEM_WEBHOOK_COOLDOWN_MS = 3 * 60 * 1000; // 3 min anti-rajada por MLB
+const recentItemWebhookSync = new Map<string, number>();
+
 /**
- * Sincroniza estoque e quantidade vendida de um item específico em `my_listings` via tópico `items`.
+ * Sincroniza em TEMPO REAL preço base, promoção ativa, tarifas e frete vendedor (inclusive < R$ 79 ME2)
+ * de um anúncio específico em `ml_sale_options` e `my_listings` via tópico `items`,
+ * permitindo que a aba Precificação & Margem detecte imediatamente saída de campanha promocional
+ * ou alteração de frete/preço no Mercado Livre.
  */
 export async function syncMercadoLivreItemBySeller(params: {
   sellerId: string;
   mlbId: string;
 }): Promise<WebhookSyncOutcome> {
+  const cleanMlb = params.mlbId.trim().toUpperCase();
+  const cooldownKey = `${params.sellerId}:${cleanMlb}`;
+  const lastSyncMs = recentItemWebhookSync.get(cooldownKey) ?? 0;
+  if (Date.now() - lastSyncMs < ITEM_WEBHOOK_COOLDOWN_MS) {
+    return {
+      synced: false,
+      reason: "item_cooldown_skipped",
+      ordersUpserted: 0,
+      listingsUpdated: 0,
+    };
+  }
+  recentItemWebhookSync.set(cooldownKey, Date.now());
+
   const ctx = await resolveActiveMlSellerContext(params.sellerId);
   if (!ctx) {
     return {
@@ -768,16 +787,186 @@ export async function syncMercadoLivreItemBySeller(params: {
     };
   }
 
-  const listingsUpdated = await syncListingsStockInCatalog({
-    mlbIds: [params.mlbId],
-    userId: ctx.scope.userId,
-    account: ctx.account,
-    tokenRef: ctx.tokenRef,
+  // 1. Consulta item + preço promocional ativo (`sale_price`) em paralelo (estritamente HTTP GET)
+  const [itemRes, salePriceRes] = await Promise.all([
+    mlReadOnlyGet<any>(
+      `${ML_API_BASE}/items/${encodeURIComponent(cleanMlb)}`,
+      ctx.account,
+      ctx.tokenRef
+    ),
+    mlReadOnlyGet<any>(
+      `${ML_API_BASE}/items/${encodeURIComponent(cleanMlb)}/sale_price?context=channel_marketplace`,
+      ctx.account,
+      ctx.tokenRef
+    ).catch(() => ({ ok: false, status: 0, data: null })),
+  ]);
+
+  if (!itemRes.ok || !itemRes.data) {
+    return {
+      synced: false,
+      reason: "item_fetch_failed",
+      ordersUpserted: 0,
+      listingsUpdated: 0,
+    };
+  }
+
+  const item = itemRes.data;
+  const rawBasePrice = Number(
+    salePriceRes.ok && salePriceRes.data?.regular_amount != null
+      ? salePriceRes.data.regular_amount
+      : item.original_price ?? item.base_price ?? item.price ?? 0
+  );
+  const rawPromoAmount =
+    salePriceRes.ok &&
+    salePriceRes.data?.amount != null &&
+    Number(salePriceRes.data.amount) > 0 &&
+    Number(salePriceRes.data.amount) < rawBasePrice
+      ? Number(salePriceRes.data.amount)
+      : item.original_price && Number(item.price || 0) < Number(item.original_price)
+      ? Number(item.price)
+      : null;
+
+  const basePrice = round2(rawBasePrice);
+  const promoPrice = rawPromoAmount !== null ? round2(rawPromoAmount) : null;
+  const activePrice = round2(promoPrice ?? basePrice);
+
+  const listingTypeId = String(item.listing_type_id || "gold_special");
+  const categoryId = item.category_id ? String(item.category_id) : "";
+  const freeShipping = Boolean(item.shipping?.free_shipping);
+  const shippingMode = String(item.shipping?.mode || "").toLowerCase();
+  const isMe2 = shippingMode === "me2";
+  const isUsed = String(item.condition || "new").toLowerCase() === "used";
+  const shouldQuoteShip =
+    freeShipping || (isMe2 && (!isUsed || activePrice < 79));
+
+  const lpQuery = new URLSearchParams({
+    price: activePrice.toFixed(2),
+    listing_type_id: listingTypeId,
   });
+  if (categoryId) lpQuery.set("category_id", categoryId);
+
+  // 2. Consulta tarifa oficial + frete vendedor exato no preço ativo em paralelo
+  const [lpRes, shipRes] = await Promise.all([
+    activePrice > 0
+      ? mlReadOnlyGet<any>(
+          `${ML_API_BASE}/sites/MLB/listing_prices?${lpQuery.toString()}`,
+          ctx.account,
+          ctx.tokenRef
+        ).catch(() => ({ ok: false, status: 0, data: null }))
+      : Promise.resolve({ ok: false, status: 0, data: null }),
+    shouldQuoteShip && activePrice > 0
+      ? mlReadOnlyGet<any>(
+          `${ML_API_BASE}/users/${encodeURIComponent(
+            params.sellerId
+          )}/shipping_options/free?item_id=${encodeURIComponent(
+            cleanMlb
+          )}&item_price=${activePrice.toFixed(2)}`,
+          ctx.account,
+          ctx.tokenRef
+        ).catch(() => ({ ok: false, status: 0, data: null }))
+      : Promise.resolve({ ok: false, status: 0, data: null }),
+  ]);
+
+  let saleFeeAmount = 0;
+  let saleFeePct = 0;
+  if (lpRes.ok && lpRes.data) {
+    const entry = Array.isArray(lpRes.data)
+      ? lpRes.data.find((x: any) => x?.listing_type_id === listingTypeId) ?? lpRes.data[0]
+      : lpRes.data;
+    saleFeeAmount = round2(Number(entry?.sale_fee_amount ?? 0));
+    const pctDet = Number(entry?.sale_fee_details?.percentage_fee ?? 0);
+    saleFeePct =
+      pctDet > 0
+        ? round2(pctDet)
+        : activePrice > 0 && saleFeeAmount > 0
+        ? round2((saleFeeAmount / activePrice) * 100)
+        : 0;
+  }
+
+  let shippingCostAmount = 0;
+  if (shouldQuoteShip && shipRes.ok && shipRes.data) {
+    const allCountry = shipRes.data?.coverage?.all_country;
+    const listCost = Number(
+      allCountry?.list_cost ?? allCountry?.cost ?? shipRes.data?.list_cost ?? 0
+    );
+    const freeByMeli = Boolean(allCountry?.free_shipping_by_meli);
+    const sellerPays =
+      freeShipping || (isMe2 && !isUsed) || freeByMeli || (isMe2 && activePrice < 79);
+    if (sellerPays && Number.isFinite(listCost) && listCost >= 0) {
+      shippingCostAmount = round2(listCost);
+    }
+  }
+
+  const netReceiveAmount = round2(
+    Math.max(0, activePrice - saleFeeAmount - shippingCostAmount)
+  );
+  const nowIso = new Date().toISOString();
+  const admin = createSupabaseAdminClient();
+
+  // 3. Atualiza `ml_sale_options` (fonte canônica da Precificação)
+  let saleOptQuery = admin
+    .from("ml_sale_options")
+    .update({
+      title: String(item.title || ""),
+      base_price: basePrice,
+      promo_price: promoPrice,
+      sale_fee_amount: saleFeeAmount,
+      sale_fee_pct: saleFeePct,
+      shipping_cost_amount: shippingCostAmount,
+      free_shipping: freeShipping,
+      net_receive_amount: netReceiveAmount,
+      status: String(item.status || "active"),
+      last_synced_at: nowIso,
+      updated_at: nowIso,
+    })
+    .eq("item_id", cleanMlb)
+    .eq("seller_id", params.sellerId);
+
+  if (ctx.scope.organizationId) {
+    saleOptQuery = saleOptQuery.eq("organization_id", ctx.scope.organizationId);
+  }
+  await saleOptQuery;
+
+  // 4. Invalida cache antigo de cotação ML em `pricing_listing_overrides` para refletir imediatamente na Precificação
+  if (ctx.scope.organizationId) {
+    await admin
+      .from("pricing_listing_overrides")
+      .update({ cached_ml_quote: null, updated_at: nowIso })
+      .eq("organization_id", ctx.scope.organizationId)
+      .eq("seller_id", params.sellerId)
+      .eq("external_item_id", cleanMlb)
+      .then(() => undefined, () => undefined);
+  }
+
+  // 5. Atualiza também o espelho `my_listings`
+  let mirrorQuery = admin
+    .from("my_listings")
+    .update({
+      current_price: activePrice,
+      original_price: promoPrice !== null ? basePrice : null,
+      sale_fee_amount: saleFeeAmount,
+      sale_fee_pct: saleFeePct,
+      shipping_cost: shippingCostAmount,
+      free_shipping: freeShipping,
+      net_amount: netReceiveAmount,
+      available_quantity: Number(item.available_quantity ?? 0),
+      sold_quantity: Number(item.sold_quantity ?? 0),
+      status: String(item.status || "active"),
+      updated_at: nowIso,
+    })
+    .eq("platform", "mercadolivre")
+    .eq("external_id", cleanMlb);
+
+  if (ctx.scope.organizationId) {
+    mirrorQuery = mirrorQuery.eq("organization_id", ctx.scope.organizationId);
+  } else {
+    mirrorQuery = mirrorQuery.eq("user_id", ctx.scope.userId);
+  }
+  await mirrorQuery;
 
   return {
     synced: true,
     ordersUpserted: 0,
-    listingsUpdated,
+    listingsUpdated: 1,
   };
 }
