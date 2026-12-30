@@ -26,6 +26,7 @@ import {
   Package,
   Calculator,
   MessageSquare,
+  FileSpreadsheet,
 } from "lucide-react";
 import {
   getCurrentUserProfileAndOrg,
@@ -68,7 +69,7 @@ function SidebarContent() {
             .then((r) => (r.ok ? r.json() : null))
             .then((json) => setPricingEnabled(shouldDisplayPricingInSidebar(json)))
             .catch(() => setPricingEnabled(false));
-          fetch("/api/pricing/cost-alerts?countOnly=true", { cache: "no-store" })
+          fetch("/api/protheus-custos?countOnly=true", { cache: "no-store" })
             .then((r) => (r.ok ? r.json() : null))
             .then((json) => {
               if (typeof json?.pendingCount === "number") {
@@ -152,13 +153,19 @@ function SidebarContent() {
       icon: Package,
       badge: "ERP",
     },
+    {
+      label: "Custos Protheus",
+      href: "/custos-protheus",
+      icon: FileSpreadsheet,
+      badge: pendingCostAlerts > 0 ? `${pendingCostAlerts} NF` : "NF",
+    },
     ...(pricingEnabled
       ? [
           {
             label: "Precificação & Margem",
-            href: pendingCostAlerts > 0 ? "/precificacao?tab=alertas" : "/precificacao",
+            href: "/precificacao",
             icon: Calculator,
-            badge: pendingCostAlerts > 0 ? `${pendingCostAlerts} NF` : "MC",
+            badge: "MC",
           },
         ]
       : []),

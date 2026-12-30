@@ -1,3 +1,10 @@
+export interface BoletimAttachmentPayload {
+  nome?: string | null;
+  mimeType?: string | null;
+  texto?: string | null;
+  base64?: string | null;
+}
+
 export interface ParsedBoletimItem {
   codigoMaterial: string;
   unidade: string;
@@ -16,29 +23,43 @@ export interface ParsedBoletimInvoice {
   numeroNf: string;
   codigoFornecedor: string | null;
   fornecedor: string;
-  dataRecebimentoMaterial: string | null;
-  dataEmissaoNf: string | null;
+  fornecedorNomeLimpo: string;
+  dataRecebimentoBr: string | null;
+  dataEmissaoBr: string | null;
+  dataEntradaIso: string | null;
   itens: ParsedBoletimItem[];
 }
 
-export interface CostComparisonInput {
-  produtoId: string | null;
-  custoAnterior: number | null;
-  ipiAnterior: number | null;
-  custoNovo: number;
-  ipiNovo: number;
+export interface ExistingProtheusTriageRow {
+  id: string;
+  codigo_material: string;
+  custo_anterior: number | null;
+  custo_atual: number;
+  ipi_anterior: number | null;
+  ipi_atual: number;
+  custo_final_anterior: number | null;
+  custo_final_atual: number;
+  variacao_custo_pct: number | null;
+  variacao_ipi_diff: number | null;
+  status: "novo" | "alterado" | "sincronizado" | "ignorado";
+  alteracao_pendente: boolean;
+  produto_erp_id: string | null;
 }
 
-export interface CostComparisonOutcome {
-  shouldAlert: boolean;
-  tipo: "alteracao_custo" | "nao_cadastrado";
+export interface EvaluatedProtheusTriageUpsert {
+  isNewCode: boolean;
+  hasRelevantChange: boolean;
+  shouldNotifyTelegram: boolean;
   custoAnterior: number | null;
+  custoAtual: number;
   ipiAnterior: number | null;
-  custoNovo: number;
-  ipiNovo: number;
+  ipiAtual: number;
   custoFinalAnterior: number | null;
-  custoFinalNovo: number;
-  variacaoPercentual: number | null;
+  custoFinalAtual: number;
+  variacaoCustoPct: number | null;
+  variacaoIpiDiff: number | null;
+  status: "novo" | "alterado" | "sincronizado" | "ignorado";
+  alteracaoPendente: boolean;
 }
 
 function round4(n: number): number {
@@ -50,7 +71,18 @@ function round2(n: number): number {
 }
 
 /**
- * Converte números em formato brasileiro ("8.840,00" -> 8840, "52.635,55" -> 52635.55, "3,25" -> 3.25).
+ * Converte data brasileira DD/MM/YYYY para YYYY-MM-DD.
+ */
+export function brDateToIsoDate(brDate: string | null | undefined): string | null {
+  if (!brDate) return null;
+  const m = brDate.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!m) return null;
+  const [, dd, mm, yyyy] = m;
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Converte números no padrão brasileiro ("52.635,55" -> 52635.55; "3,25" -> 3.25).
  */
 export function parsePtBrBoletimNumber(raw: string | number | null | undefined): number {
   if (typeof raw === "number") {
@@ -69,21 +101,58 @@ export function parsePtBrBoletimNumber(raw: string | number | null | undefined):
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/**
+ * Extrai apenas os textos de anexos (.txt já decodificados em anexos[].texto) que contenham
+ * "BOLETIM DE ENTRADA". Como fallback, aceita corpoTexto quando anexos estiver vazio ou sem texto.
+ */
+export function extractValidBoletimTextsFromPayload(params: {
+  corpoTexto?: string | null;
+  anexos?: BoletimAttachmentPayload[] | null;
+}): string[] {
+  const validTexts: string[] = [];
+  const anexos = params.anexos ?? [];
+
+  for (const anexo of anexos) {
+    let txt = anexo.texto ?? "";
+    if (!txt && anexo.base64 && (anexo.mimeType || "").startsWith("text/")) {
+      const cleanB64 = anexo.base64.replace(/^data:[^;]+;base64,/i, "").trim();
+      if (cleanB64) {
+        txt = Buffer.from(cleanB64, "base64").toString("utf8");
+      }
+    }
+    if (txt && /BOLETIM\s+DE\s+ENTRADA/i.test(txt)) {
+      validTexts.push(txt);
+    }
+  }
+
+  // Fallback para corpoTexto caso anexos esteja vazio ou nenhum anexo contenha o boletim
+  if (
+    validTexts.length === 0 &&
+    params.corpoTexto &&
+    /BOLETIM\s+DE\s+ENTRADA/i.test(params.corpoTexto)
+  ) {
+    validTexts.push(params.corpoTexto);
+  }
+
+  return validTexts;
+}
+
 function extractSupplierAndNfHeader(blockLines: string[]): {
   numeroNf: string;
   codigoFornecedor: string | null;
   fornecedor: string;
-  dataEmissaoNf: string | null;
+  fornecedorNomeLimpo: string;
+  dataEmissaoBr: string | null;
 } {
   let numeroNf = "";
   let codigoFornecedor: string | null = null;
   let fornecedor = "";
-  let dataEmissaoNf: string | null = null;
+  let fornecedorNomeLimpo = "";
+  let dataEmissaoBr: string | null = null;
 
   for (let i = 0; i < blockLines.length; i++) {
     const line = blockLines[i];
     if (/Dados\s+do\s+Fornecedor/i.test(line) && /Nota\s+Fiscal/i.test(line)) {
-      // Procura a próxima linha não vazia com pipes contendo os valores
       for (let j = i + 1; j < Math.min(i + 5, blockLines.length); j++) {
         const candidate = blockLines[j].trim();
         if (!candidate || /^[-*=]+$/.test(candidate)) continue;
@@ -91,24 +160,27 @@ function extractSupplierAndNfHeader(blockLines: string[]): {
 
         const cells = candidate.split("|").map((c) => c.trim());
         const rawSupplier = cells[0] || "";
+        fornecedor = rawSupplier;
+
         const supplierMatch = rawSupplier.match(/^([0-9A-Za-z/.-]+)\s*-\s*(.+)$/);
         if (supplierMatch) {
           codigoFornecedor = supplierMatch[1].trim();
-          fornecedor = supplierMatch[2].trim();
+          fornecedorNomeLimpo = supplierMatch[2].trim();
         } else {
-          fornecedor = rawSupplier;
+          fornecedorNomeLimpo = rawSupplier;
         }
 
-        // Célula 1: ex: "2    000017832" ou "1    000262330" (Série + Número NF)
+        // Coluna Nota Fiscal: ex: "2    000017832" ou "1    000262330"
         const rawNfCell = cells[1] || "";
         const nfTokens = rawNfCell.split(/\s+/).filter(Boolean);
         if (nfTokens.length > 0) {
           numeroNf = nfTokens[nfTokens.length - 1].trim();
         }
 
-        // Célula 4: Emissão (ex: "21/12/2026")
-        if (cells[4] && /\d{2}\/\d{2}\/\d{4}/.test(cells[4])) {
-          dataEmissaoNf = cells[4].trim();
+        // Coluna Emissão: ex: "21/12/2026"
+        if (cells[4]) {
+          const emMatch = cells[4].match(/(\d{2}\/\d{2}\/\d{4})/);
+          if (emMatch) dataEmissaoBr = emMatch[1];
         }
         break;
       }
@@ -120,28 +192,36 @@ function extractSupplierAndNfHeader(blockLines: string[]): {
     numeroNf,
     codigoFornecedor,
     fornecedor,
-    dataEmissaoNf,
+    fornecedorNomeLimpo,
+    dataEmissaoBr,
   };
 }
 
 function parseSingleBoletimBlock(blockText: string): ParsedBoletimInvoice | null {
+  if (!/BOLETIM\s+DE\s+ENTRADA/i.test(blockText)) return null;
+
   const lines = blockText.split(/\r?\n/);
   const receivedMatch = blockText.match(
     /Material\s+recebido\s+em:\s*(\d{2}\/\d{2}\/\d{4})/i
   );
-  const dataRecebimentoMaterial = receivedMatch ? receivedMatch[1] : null;
+  const dataRecebimentoBr = receivedMatch ? receivedMatch[1] : null;
 
-  const { numeroNf, codigoFornecedor, fornecedor, dataEmissaoNf } =
-    extractSupplierAndNfHeader(lines);
+  const {
+    numeroNf,
+    codigoFornecedor,
+    fornecedor,
+    fornecedorNomeLimpo,
+    dataEmissaoBr,
+  } = extractSupplierAndNfHeader(lines);
 
-  // Localiza início da seção "DADOS DA NOTA FISCAL" ou cabeçalho "Codigo Material|UN|"
+  const dataEntradaIso =
+    brDateToIsoDate(dataRecebimentoBr) ?? brDateToIsoDate(dataEmissaoBr);
+
   let startIdx = lines.findIndex((l) => /DADOS\s+DA\s+NOTA\s+FISCAL/i.test(l));
   if (startIdx === -1) {
     startIdx = lines.findIndex((l) => /Codigo\s+Material\s*\|/i.test(l));
   }
-  if (startIdx === -1) {
-    return null;
-  }
+  if (startIdx === -1) return null;
 
   interface Accumulator {
     codigoMaterial: string;
@@ -164,7 +244,6 @@ function parseSingleBoletimBlock(blockText: string): ParsedBoletimInvoice | null
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // Fim da tabela de itens
     if (
       /TOTAIS\s+DA\s+NOTA\s+FISCAL/i.test(trimmed) ||
       /DESDOBRAMENTO\s+DE\s+DUPLICATAS/i.test(trimmed) ||
@@ -184,13 +263,15 @@ function parseSingleBoletimBlock(blockText: string): ParsedBoletimInvoice | null
     if (!trimmed.includes("|")) continue;
 
     const cols = rawLine.split("|").map((c) => c.trim());
-    // Layout obrigatório:
-    // [0] Codigo Material | [1] UN | [2] Descr.da Mercadoria | [3] NCM | [4] Quantid. | [5] Vlr.Unit. | [6] Valor Tot | [7] IPI | [8] ICMS | [9] TES | [10] CFOP
+    // Codigo Material | UN | Descr.da Mercadoria | NCM | Quantid. | Vlr.Unit. | Valor Tot | IPI | ICMS | TES | CFOP
     if (cols.length < 8) continue;
 
     const codigoMaterial = cols[0].trim();
-    // Garante que é uma linha de item válida (código alfanumérico sem espaços internos longos e não cabeçalho)
-    if (!codigoMaterial || /\s{2,}/.test(codigoMaterial) || /^Ser$/i.test(codigoMaterial)) {
+    if (
+      !codigoMaterial ||
+      /\s{2,}/.test(codigoMaterial) ||
+      /^Ser$/i.test(codigoMaterial)
+    ) {
       continue;
     }
 
@@ -207,7 +288,7 @@ function parseSingleBoletimBlock(blockText: string): ParsedBoletimInvoice | null
     if (!existing) {
       grouped.set(key, {
         codigoMaterial: key,
-        unidade: cols[1] || "",
+        unidade: cols[1] || "UN",
         descricao: cols[2] || "",
         ncm: cols[3] || "",
         quantidadeTotal: quantidade,
@@ -232,15 +313,15 @@ function parseSingleBoletimBlock(blockText: string): ParsedBoletimInvoice | null
   if (grouped.size === 0) return null;
 
   const itens: ParsedBoletimItem[] = Array.from(grouped.values()).map((acc) => {
-    const qty = round4(acc.quantidadeTotal);
+    const qty = round2(acc.quantidadeTotal);
     const valTot = round2(acc.valorTotalNf);
-    // Regra 3: custo unitário real = Valor Tot / Quantid. (não usa Vlr.Unit. arredondado)
-    const custoUnitarioReal = qty > 0 ? round4(valTot / qty) : 0;
+    // Regra 3: custo unitário real = (Valor Tot / Quantid.) com 4 casas decimais
+    const custoUnitarioReal = acc.quantidadeTotal > 0 ? round4(valTot / acc.quantidadeTotal) : 0;
     const ipiPct =
-      valTot > 0 ? round4(acc.weightedIpiSum / valTot) : round4(acc.fallbackIpi);
+      valTot > 0 ? round2(acc.weightedIpiSum / valTot) : round2(acc.fallbackIpi);
     const icmsPct =
-      valTot > 0 ? round4(acc.weightedIcmsSum / valTot) : round4(acc.fallbackIcms);
-    // Regra 4: custo final com IPI = custo_unitario_real * (1 + ipi / 100)
+      valTot > 0 ? round2(acc.weightedIcmsSum / valTot) : round2(acc.fallbackIcms);
+    // Regra 4: custo final com IPI = custo_unitario * (1 + ipi / 100)
     const custoFinalComIpi = round4(custoUnitarioReal * (1 + ipiPct / 100));
 
     return {
@@ -262,19 +343,17 @@ function parseSingleBoletimBlock(blockText: string): ParsedBoletimInvoice | null
     numeroNf,
     codigoFornecedor,
     fornecedor,
-    dataRecebimentoMaterial,
-    dataEmissaoNf,
+    fornecedorNomeLimpo,
+    dataRecebimentoBr,
+    dataEmissaoBr,
+    dataEntradaIso,
     itens,
   };
 }
 
-/**
- * Faz o parse de um texto completo podendo conter 1 ou múltiplos Boletins de Entrada.
- */
 export function parseBoletimEntradaText(fullText: string): ParsedBoletimInvoice[] {
-  if (!fullText || !fullText.trim()) return [];
+  if (!fullText || !/BOLETIM\s+DE\s+ENTRADA/i.test(fullText)) return [];
 
-  // Divide caso haja múltiplos boletins no mesmo arquivo/corpo, mantendo compatibilidade com 1 boletim
   const splitParts = fullText.split(/(?=BOLETIM\s+DE\s+ENTRADA\s+Material\s+recebido)/i);
   const blocks = splitParts.length > 1 ? splitParts : [fullText];
 
@@ -286,11 +365,10 @@ export function parseBoletimEntradaText(fullText: string): ParsedBoletimInvoice[
     }
   }
 
-  // Fallback se o cabeçalho "BOLETIM DE ENTRADA Material recebido" veio com quebra diferente
   if (results.length === 0 && blocks.length > 1) {
-    const single = parseSingleBoletimBlock(fullText);
-    if (single && single.itens.length > 0) {
-      results.push(single);
+    const fallback = parseSingleBoletimBlock(fullText);
+    if (fallback && fallback.itens.length > 0) {
+      results.push(fallback);
     }
   }
 
@@ -298,76 +376,94 @@ export function parseBoletimEntradaText(fullText: string): ParsedBoletimInvoice[
 }
 
 /**
- * Regra de Comparação & Tolerância (Item 3):
- * - Código não encontrado no ERP => alerta `nao_cadastrado`.
- * - Produto encontrado sem custo anterior cadastrado => alerta `alteracao_custo`.
- * - Produto encontrado com custo anterior => compara custo final c/ IPI;
- *   ignora diferenças irrelevantes de arredondamento (<= R$ 0,01 OU < 0,5%).
+ * Regras de Comparação e Triagem (Seção 4):
+ * - Se não existir em `protheus_custos_triagem`: status = 'novo', alteracao_pendente = true.
+ * - Se já existir:
+ *   * Alteração real de custo se: diferença absoluta > 0.01 OU variação >= 0.5%.
+ *   * Alteração real de IPI se: diferença absoluta >= 0.01.
+ *   * Se houve alteração: move valores atuais para *_anterior, grava novos em *_atual,
+ *     status = 'alterado', alteracao_pendente = true.
+ *   * Se não houve alteração: mantém status/custos/pendência e atualiza apenas NF/data/fornecedor.
  */
-export function evaluateBoletimCostComparison(
-  input: CostComparisonInput
-): CostComparisonOutcome {
-  const custoNovo = round4(input.custoNovo);
-  const ipiNovo = round4(input.ipiNovo);
+export function evaluateProtheusTriageStep(params: {
+  existing: ExistingProtheusTriageRow | null;
+  custoUnitarioNovo: number;
+  ipiNovo: number;
+}): EvaluatedProtheusTriageUpsert {
+  const custoNovo = round4(params.custoUnitarioNovo);
+  const ipiNovo = round2(params.ipiNovo);
   const custoFinalNovo = round4(custoNovo * (1 + ipiNovo / 100));
 
-  if (!input.produtoId) {
+  const existing = params.existing;
+  if (!existing) {
     return {
-      shouldAlert: true,
-      tipo: "nao_cadastrado",
+      isNewCode: true,
+      hasRelevantChange: false,
+      shouldNotifyTelegram: true,
       custoAnterior: null,
+      custoAtual: custoNovo,
       ipiAnterior: null,
-      custoNovo,
-      ipiNovo,
+      ipiAtual: ipiNovo,
       custoFinalAnterior: null,
-      custoFinalNovo,
-      variacaoPercentual: null,
+      custoFinalAtual: custoFinalNovo,
+      variacaoCustoPct: null,
+      variacaoIpiDiff: null,
+      status: "novo",
+      alteracaoPendente: true,
     };
   }
 
-  const hasPreviousCost =
-    input.custoAnterior !== null &&
-    input.custoAnterior !== undefined &&
-    Number.isFinite(input.custoAnterior) &&
-    input.custoAnterior > 0;
+  const prevCusto = round4(Number(existing.custo_atual || 0));
+  const prevIpi = round2(Number(existing.ipi_atual || 0));
+  const prevFinal = round4(Number(existing.custo_final_atual || 0));
 
-  if (!hasPreviousCost) {
-    return {
-      shouldAlert: true,
-      tipo: "alteracao_custo",
-      custoAnterior: null,
-      ipiAnterior: input.ipiAnterior != null ? round4(input.ipiAnterior) : null,
-      custoNovo,
-      ipiNovo,
-      custoFinalAnterior: null,
-      custoFinalNovo,
-      variacaoPercentual: null,
-    };
-  }
-
-  const custoAnterior = round4(input.custoAnterior!);
-  const ipiAnterior = round4(input.ipiAnterior ?? 0);
-  const custoFinalAnterior = round4(custoAnterior * (1 + ipiAnterior / 100));
-
-  const diffAbs = Math.abs(custoFinalNovo - custoFinalAnterior);
-  const variacaoPercentual =
-    custoFinalAnterior > 0
-      ? round4(((custoFinalNovo - custoFinalAnterior) / custoFinalAnterior) * 100)
+  const diffCostAbs = Math.abs(custoNovo - prevCusto);
+  const rawCostVarPct =
+    prevCusto > 0
+      ? ((custoNovo - prevCusto) / prevCusto) * 100
+      : custoNovo > 0
+      ? 100
       : 0;
+  const varCostPct = round2(rawCostVarPct);
 
-  // Tolerância: ignora se diferença absoluta <= R$ 0,01 OU variação absoluta < 0,5%
-  const withinTolerance =
-    diffAbs <= 0.01 + 1e-9 || Math.abs(variacaoPercentual) < 0.5 - 1e-9;
+  const costChanged =
+    diffCostAbs > 0.01 + 1e-9 || Math.abs(rawCostVarPct) >= 0.5 - 1e-9;
 
+  const diffIpi = round2(ipiNovo - prevIpi);
+  const ipiChanged = Math.abs(diffIpi) >= 0.01 - 1e-9;
+
+  if (costChanged || ipiChanged) {
+    return {
+      isNewCode: false,
+      hasRelevantChange: true,
+      shouldNotifyTelegram: true,
+      custoAnterior: prevCusto,
+      custoAtual: custoNovo,
+      ipiAnterior: prevIpi,
+      ipiAtual: ipiNovo,
+      custoFinalAnterior: prevFinal,
+      custoFinalAtual: custoFinalNovo,
+      variacaoCustoPct: varCostPct,
+      variacaoIpiDiff: diffIpi,
+      status: "alterado",
+      alteracaoPendente: true,
+    };
+  }
+
+  // Sem alteração relevante: preserva valores, status e flag alteracao_pendente atuais
   return {
-    shouldAlert: !withinTolerance,
-    tipo: "alteracao_custo",
-    custoAnterior,
-    ipiAnterior,
-    custoNovo,
-    ipiNovo,
-    custoFinalAnterior,
-    custoFinalNovo,
-    variacaoPercentual,
+    isNewCode: false,
+    hasRelevantChange: false,
+    shouldNotifyTelegram: false,
+    custoAnterior: existing.custo_anterior,
+    custoAtual: prevCusto,
+    ipiAnterior: existing.ipi_anterior,
+    ipiAtual: prevIpi,
+    custoFinalAnterior: existing.custo_final_anterior,
+    custoFinalAtual: prevFinal,
+    variacaoCustoPct: existing.variacao_custo_pct,
+    variacaoIpiDiff: existing.variacao_ipi_diff,
+    status: existing.status,
+    alteracaoPendente: existing.alteracao_pendente,
   };
 }

@@ -1,32 +1,33 @@
-export interface TelegramCostAlertItem {
+export interface TelegramProtheusInvoiceAlert {
   numeroNf: string;
   fornecedor: string;
-  codigoMaterial: string;
-  descricao: string;
-  tipo: "alteracao_custo" | "nao_cadastrado";
-  custoAnterior: number | null;
-  ipiAnterior: number | null;
-  custoNovo: number;
-  ipiNovo: number;
-  custoFinalAnterior: number | null;
-  custoFinalNovo: number;
-  variacaoPercentual: number | null;
+  items: Array<{
+    codigoMaterial: string;
+    descricao: string;
+    isNewCode: boolean;
+    custoAnterior: number | null;
+    custoAtual: number;
+    variacaoCustoPct: number | null;
+    ipiAnterior: number | null;
+    ipiAtual: number;
+    custoFinalAtual: number;
+  }>;
 }
 
-function escapeTelegramHtml(raw: string): string {
+function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }
 
-function fmtBrl(val: number | null | undefined, decimals = 4): string {
+function fmtBrl(val: number | null | undefined, maxDecimals = 4): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
   return val.toLocaleString("pt-BR", {
     style: "currency",
     currency: "BRL",
     minimumFractionDigits: 2,
-    maximumFractionDigits: decimals,
+    maximumFractionDigits: maxDecimals,
   });
 }
 
@@ -38,75 +39,77 @@ function fmtPct(val: number | null | undefined): string {
   })}%`;
 }
 
-export function buildTelegramCostAlertsMessage(
-  alerts: TelegramCostAlertItem[],
+function shortDesc(raw: string, maxLen = 44): string {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1)}…`;
+}
+
+export function buildTelegramProtheusAlertsMessages(
+  invoices: TelegramProtheusInvoiceAlert[],
   appBaseUrl?: string | null
 ): string[] {
-  if (alerts.length === 0) return [];
+  const nonEmpty = invoices.filter((inv) => inv.items.length > 0);
+  if (nonEmpty.length === 0) return [];
 
-  const headerLines = [
-    `🔔 <b>Alerta de Custo — Boletim de Entrada (${alerts.length})</b>`,
-    "",
-  ];
+  const totalAlerts = nonEmpty.reduce((acc, inv) => acc + inv.items.length, 0);
+  const header = `📦 <b>Custos Protheus — Boletim de Entrada (${totalAlerts})</b>\n`;
 
   const blocks: string[] = [];
-  for (const item of alerts) {
-    const nf = escapeTelegramHtml(item.numeroNf || "S/N");
-    const forn = escapeTelegramHtml(item.fornecedor || "Não identificado");
-    const cod = escapeTelegramHtml(item.codigoMaterial);
-    const desc = escapeTelegramHtml(item.descricao || "Sem descrição");
+  for (const inv of nonEmpty) {
+    const nf = escapeHtml(inv.numeroNf || "S/N");
+    const forn = escapeHtml(inv.fornecedor || "Fornecedor não informado");
+    const itemLines: string[] = [
+      `🧾 <b>NF ${nf}</b> • ${forn}`,
+    ];
 
-    if (item.tipo === "nao_cadastrado") {
-      blocks.push(
-        [
-          `🆕 <b>[NÃO CADASTRADO NO ERP]</b>`,
-          `• <b>NF:</b> ${nf} | <b>Fornecedor:</b> ${forn}`,
-          `• <b>Código:</b> <code>${cod}</code>`,
-          `• <b>Descrição:</b> ${desc}`,
-          `• <b>Novo Custo s/ IPI:</b> ${fmtBrl(item.custoNovo)} (IPI ${fmtPct(item.ipiNovo)})`,
-          `• <b>Custo Final c/ IPI:</b> <b>${fmtBrl(item.custoFinalNovo)}</b>`,
-        ].join("\n")
-      );
-    } else {
-      const sign =
-        item.variacaoPercentual != null && item.variacaoPercentual > 0 ? "+" : "";
-      const varLabel =
-        item.variacaoPercentual != null
-          ? `${sign}${fmtPct(item.variacaoPercentual)}`
-          : "1º custo";
-      const icon =
-        item.variacaoPercentual != null && item.variacaoPercentual > 0
-          ? "📈"
-          : "📉";
+    for (const it of inv.items) {
+      const cod = escapeHtml(it.codigoMaterial);
+      const desc = escapeHtml(shortDesc(it.descricao || "Sem descrição"));
 
-      blocks.push(
-        [
-          `${icon} <b>Alteração de Custo (${varLabel})</b>`,
-          `• <b>NF:</b> ${nf} | <b>Fornecedor:</b> ${forn}`,
-          `• <b>Código:</b> <code>${cod}</code>`,
-          `• <b>Descrição:</b> ${desc}`,
-          `• <b>Custo s/ IPI:</b> ${fmtBrl(item.custoAnterior)} → <b>${fmtBrl(item.custoNovo)}</b>`,
-          `• <b>IPI:</b> ${fmtPct(item.ipiAnterior ?? 0)} → <b>${fmtPct(item.ipiNovo)}</b>`,
-          `• <b>Custo c/ IPI:</b> ${fmtBrl(item.custoFinalAnterior)} → <b>${fmtBrl(item.custoFinalNovo)}</b>`,
-        ].join("\n")
-      );
+      if (it.isNewCode) {
+        itemLines.push(
+          [
+            `  🆕 <code>${cod}</code> — ${desc}`,
+            `     Custo: <b>${fmtBrl(it.custoAtual)}</b> | IPI: <b>${fmtPct(it.ipiAtual)}</b> | Final c/ IPI: <b>${fmtBrl(it.custoFinalAtual)}</b>`,
+          ].join("\n")
+        );
+      } else {
+        const varSign =
+          it.variacaoCustoPct != null && it.variacaoCustoPct > 0 ? "+" : "";
+        const varBadge =
+          it.variacaoCustoPct != null
+            ? ` (${varSign}${fmtPct(it.variacaoCustoPct)})`
+            : "";
+        const trendIcon =
+          it.variacaoCustoPct != null && it.variacaoCustoPct > 0 ? "📈" : "📉";
+
+        itemLines.push(
+          [
+            `  ${trendIcon} <code>${cod}</code> — ${desc}`,
+            `     Custo: ${fmtBrl(it.custoAnterior)} → <b>${fmtBrl(it.custoAtual)}</b>${varBadge}`,
+            `     IPI: ${fmtPct(it.ipiAnterior ?? 0)} → <b>${fmtPct(it.ipiAtual)}</b> | Final c/ IPI: <b>${fmtBrl(it.custoFinalAtual)}</b>`,
+          ].join("\n")
+        );
+      }
     }
+
+    blocks.push(itemLines.join("\n"));
   }
 
   const cleanUrl = (appBaseUrl ?? "").trim().replace(/\/+$/, "");
   const footer = cleanUrl
-    ? `\n👉 <a href="${escapeTelegramHtml(cleanUrl)}/precificacao?tab=alertas">Revisar e Aprovar no ERP</a>`
-    : `\n👉 Revise na aba <b>Precificação → Alertas de Custo</b> no ERP.`;
+    ? `\n👉 <a href="${escapeHtml(cleanUrl)}/custos-protheus">Abrir Triagem em Custos Protheus</a>`
+    : `\n👉 Revise na aba <b>Custos Protheus</b> do ERP.`;
 
-  // Divide em mensagens de até 3.800 caracteres para respeitar o limite de 4.096 do Telegram
   const messages: string[] = [];
-  let current = headerLines.join("\n");
+  let current = header;
 
   for (const block of blocks) {
     const candidate = `${current}\n${block}\n`;
-    if (candidate.length + footer.length > 3800 && current !== headerLines.join("\n")) {
+    if (candidate.length + footer.length > 3800 && current !== header) {
       messages.push(current.trim());
-      current = `🔔 <b>Alerta de Custo (continuação)</b>\n\n${block}\n`;
+      current = `📦 <b>Custos Protheus (continuação)</b>\n\n${block}\n`;
     } else {
       current = candidate;
     }
@@ -116,16 +119,16 @@ export function buildTelegramCostAlertsMessage(
   return messages;
 }
 
-export async function sendTelegramCostAlertsNotification(
-  alerts: TelegramCostAlertItem[]
+export async function sendTelegramProtheusNotification(
+  invoices: TelegramProtheusInvoiceAlert[]
 ): Promise<{ sent: boolean; reason?: string }> {
-  if (alerts.length === 0) {
+  const nonEmpty = invoices.filter((inv) => inv.items.length > 0);
+  if (nonEmpty.length === 0) {
     return { sent: false, reason: "no_alerts" };
   }
 
   const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || "";
   const chatId = process.env.TELEGRAM_CHAT_ID?.trim() || "";
-
   if (!botToken || !chatId) {
     return { sent: false, reason: "telegram_env_not_configured" };
   }
@@ -135,7 +138,7 @@ export async function sendTelegramCostAlertsNotification(
     process.env.APP_BASE_URL ||
     null;
 
-  const chunks = buildTelegramCostAlertsMessage(alerts, appUrl);
+  const chunks = buildTelegramProtheusAlertsMessages(nonEmpty, appUrl);
 
   for (const text of chunks) {
     const res = await fetch(

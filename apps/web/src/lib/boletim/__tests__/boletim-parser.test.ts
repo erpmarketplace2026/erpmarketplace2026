@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  evaluateBoletimCostComparison,
+  brDateToIsoDate,
+  evaluateProtheusTriageStep,
+  extractValidBoletimTextsFromPayload,
   parseBoletimEntradaText,
   parsePtBrBoletimNumber,
+  type ExistingProtheusTriageRow,
 } from "../boletim-parser";
-import { buildTelegramCostAlertsMessage } from "../telegram-notifier";
+import { buildTelegramProtheusAlertsMessages } from "../telegram-notifier";
 
 const REAL_BOLETIM_1 = `
 BOLETIM DE ENTRADA      Material recebido em: 28/12/2026
@@ -42,41 +45,51 @@ Ser|Titulo/Parc. | Vencto  |Valor do Titulo | Natureza
 161|000262330    0013/01/2027|       11.709,21| 1201001
 `;
 
-test("Boletim Parser: converte números pt-BR e calcula custo unitário real (Valor Tot / Quantid.) sem confiar no Vlr.Unit. arredondado", () => {
+test("Boletim Parser (Exemplo 1): extrai NF, fornecedor, data e calcula custo real 4 casas (Valor Tot / Quantid.)", () => {
   assert.equal(parsePtBrBoletimNumber("8.840,00"), 8840);
   assert.equal(parsePtBrBoletimNumber("52.635,55"), 52635.55);
   assert.equal(parsePtBrBoletimNumber("3,25"), 3.25);
+  assert.equal(brDateToIsoDate("28/12/2026"), "2026-12-28");
 
   const invoices = parseBoletimEntradaText(REAL_BOLETIM_1);
   assert.equal(invoices.length, 1);
 
   const inv = invoices[0];
   assert.equal(inv.numeroNf, "000017832");
-  assert.equal(inv.fornecedor, "MEGACABOS INDE COMERCIO DE CABOS ESPECI");
+  assert.equal(inv.codigoFornecedor, "001026/01");
+  assert.equal(inv.fornecedor, "001026/01 - MEGACABOS INDE COMERCIO DE CABOS ESPECI");
+  assert.equal(inv.fornecedorNomeLimpo, "MEGACABOS INDE COMERCIO DE CABOS ESPECI");
+  assert.equal(inv.dataRecebimentoBr, "28/12/2026");
+  assert.equal(inv.dataEmissaoBr, "21/12/2026");
+  assert.equal(inv.dataEntradaIso, "2026-12-28");
   assert.equal(inv.itens.length, 1);
 
   const cabo = inv.itens[0];
   assert.equal(cabo.codigoMaterial, "001026000000003");
+  assert.equal(cabo.unidade, "MT");
+  assert.equal(cabo.ncm, "85444900");
   assert.equal(cabo.quantidadeTotal, 20000);
   assert.equal(cabo.valorTotalNf, 8840);
-  // 8840 / 20000 = 0.442 (e NÃO 0.44 arredondado!)
+  // 8840 / 20000 = 0.4420 (precisão de 4 casas, não usa o 0,44 arredondado)
   assert.equal(cabo.custoUnitarioReal, 0.442);
   assert.equal(cabo.ipiPct, 3.25);
   // 0.442 * 1.0325 = 0.456365 -> 0.4564
   assert.equal(cabo.custoFinalComIpi, 0.4564);
 });
 
-test("Boletim Parser: agrupa códigos repetidos na mesma NF (média ponderada) e ignora rodapé de duplicatas", () => {
+test("Boletim Parser (Exemplo 2): agrupa mesmo código repetido na NF e ignora rodapé TOTAIS DA NOTA FISCAL", () => {
   const invoices = parseBoletimEntradaText(REAL_BOLETIM_2_WITH_FOOTER);
   assert.equal(invoices.length, 1);
 
   const inv = invoices[0];
   assert.equal(inv.numeroNf, "000262330");
-  assert.equal(inv.fornecedor, "INDUSTRIA ROSSI ELETROMECANICA LTDA");
+  assert.equal(inv.fornecedor, "000138/01 - INDUSTRIA ROSSI ELETROMECANICA LTDA");
+  assert.equal(inv.dataEntradaIso, "2026-12-28");
   assert.equal(inv.itens.length, 2);
 
   const central = inv.itens.find((x) => x.codigoMaterial === "000138000000812")!;
   assert.equal(central.linhasAgrupadas, 2);
+  assert.equal(central.unidade, "PC");
   assert.equal(central.quantidadeTotal, 421);
   assert.equal(central.valorTotalNf, 55398.92);
   // 55398.92 / 421 = 131.5888836... -> 131.5889
@@ -95,72 +108,124 @@ test("Boletim Parser: agrupa códigos repetidos na mesma NF (média ponderada) e
   assert.equal(controle.custoFinalComIpi, 26.2262);
 });
 
-test("Boletim Comparação & Telegram: respeita tolerância (<= R$ 0,01 ou < 0,5%) e formata mensagem consolidada", () => {
-  // 1. Não cadastrado -> sempre alerta
-  const unreg = evaluateBoletimCostComparison({
-    produtoId: null,
-    custoAnterior: null,
-    ipiAnterior: null,
-    custoNovo: 23.209,
+test("Extração de Payload: lê apenas anexos .txt com BOLETIM DE ENTRADA e usa corpoTexto como fallback", () => {
+  const fromAttachment = extractValidBoletimTextsFromPayload({
+    corpoTexto: "E-mail encaminhado pelo Protheus",
+    anexos: [
+      { nome: "assinatura.txt", mimeType: "text/plain", texto: "Assinatura corporativa", base64: null },
+      { nome: "boletim_17832.txt", mimeType: "text/plain", texto: REAL_BOLETIM_1, base64: null },
+    ],
+  });
+  assert.equal(fromAttachment.length, 1);
+  assert.ok(fromAttachment[0].includes("000017832"));
+
+  const fromFallbackBody = extractValidBoletimTextsFromPayload({
+    corpoTexto: REAL_BOLETIM_2_WITH_FOOTER,
+    anexos: [],
+  });
+  assert.equal(fromFallbackBody.length, 1);
+  assert.ok(fromFallbackBody[0].includes("000262330"));
+});
+
+test("Triagem & Telegram: detecta código novo, ignora arredondamento irrelevante e sinaliza alteração real de custo ou IPI", () => {
+  // 1. Código inédito na triagem -> status 'novo' e alteracao_pendente = true
+  const newItem = evaluateProtheusTriageStep({
+    existing: null,
+    custoUnitarioNovo: 0.442,
+    ipiNovo: 3.25,
+  });
+  assert.equal(newItem.isNewCode, true);
+  assert.equal(newItem.status, "novo");
+  assert.equal(newItem.alteracaoPendente, true);
+  assert.equal(newItem.shouldNotifyTelegram, true);
+  assert.equal(newItem.custoFinalAtual, 0.4564);
+
+  const baseExisting: ExistingProtheusTriageRow = {
+    id: "tri-1",
+    codigo_material: "000138000000812",
+    custo_anterior: null,
+    custo_atual: 131.59,
+    ipi_anterior: null,
+    ipi_atual: 0,
+    custo_final_anterior: null,
+    custo_final_atual: 131.59,
+    variacao_custo_pct: null,
+    variacao_ipi_diff: null,
+    status: "sincronizado",
+    alteracao_pendente: false,
+    produto_erp_id: "prod-1",
+  };
+
+  // 2. Diferença de arredondamento (131.59 -> 131.5889: diff 0.0011 <= 0.01 e var < 0.5%) -> sem alerta
+  const roundingOnly = evaluateProtheusTriageStep({
+    existing: baseExisting,
+    custoUnitarioNovo: 131.5889,
+    ipiNovo: 0,
+  });
+  assert.equal(roundingOnly.hasRelevantChange, false);
+  assert.equal(roundingOnly.shouldNotifyTelegram, false);
+  assert.equal(roundingOnly.status, "sincronizado");
+  assert.equal(roundingOnly.alteracaoPendente, false);
+
+  // 3. Alteração real de custo (0.40 -> 0.442: diff 0.042 > 0.01 e +10.50% >= 0.5%) -> 'alterado'
+  const caboExisting: ExistingProtheusTriageRow = {
+    ...baseExisting,
+    codigo_material: "001026000000003",
+    custo_atual: 0.4,
+    ipi_atual: 3.25,
+    custo_final_atual: 0.413,
+  };
+  const costIncrease = evaluateProtheusTriageStep({
+    existing: caboExisting,
+    custoUnitarioNovo: 0.442,
+    ipiNovo: 3.25,
+  });
+  assert.equal(costIncrease.hasRelevantChange, true);
+  assert.equal(costIncrease.shouldNotifyTelegram, true);
+  assert.equal(costIncrease.status, "alterado");
+  assert.equal(costIncrease.alteracaoPendente, true);
+  assert.equal(costIncrease.custoAnterior, 0.4);
+  assert.equal(costIncrease.custoAtual, 0.442);
+  assert.equal(costIncrease.variacaoCustoPct, 10.5);
+
+  // 4. Alteração apenas de IPI (0% -> 13%) -> 'alterado'
+  const ipiChange = evaluateProtheusTriageStep({
+    existing: baseExisting,
+    custoUnitarioNovo: 131.59,
     ipiNovo: 13,
   });
-  assert.equal(unreg.shouldAlert, true);
-  assert.equal(unreg.tipo, "nao_cadastrado");
+  assert.equal(ipiChange.hasRelevantChange, true);
+  assert.equal(ipiChange.status, "alterado");
+  assert.equal(ipiChange.ipiAnterior, 0);
+  assert.equal(ipiChange.ipiAtual, 13);
+  assert.equal(ipiChange.variacaoIpiDiff, 13);
 
-  // 2. Diferença de arredondamento (< 0,5%, ex: 131.59 vs 131.5889) -> ignora!
-  const minorDiff = evaluateBoletimCostComparison({
-    produtoId: "prod-1",
-    custoAnterior: 131.59,
-    ipiAnterior: 0,
-    custoNovo: 131.5889,
-    ipiNovo: 0,
-  });
-  assert.equal(minorDiff.shouldAlert, false);
-
-  // 3. Diferença <= R$ 0,01 (ex: R$ 0,442 vs R$ 0,450 = R$ 0,008 mesmo sendo +1,8%) -> ignora!
-  const subCentDiff = evaluateBoletimCostComparison({
-    produtoId: "prod-2",
-    custoAnterior: 0.442,
-    ipiAnterior: 0,
-    custoNovo: 0.45,
-    ipiNovo: 0,
-  });
-  assert.equal(subCentDiff.shouldAlert, false);
-
-  // 4. Aumento real (> R$ 0,01 e >= 0,5%, ex: R$ 120,00 -> R$ 131,5889 = +9,66%) -> alerta!
-  const realIncrease = evaluateBoletimCostComparison({
-    produtoId: "prod-1",
-    custoAnterior: 120,
-    ipiAnterior: 0,
-    custoNovo: 131.5889,
-    ipiNovo: 0,
-  });
-  assert.equal(realIncrease.shouldAlert, true);
-  assert.equal(realIncrease.tipo, "alteracao_custo");
-  assert.equal(realIncrease.variacaoPercentual, 9.6574);
-
-  const msgs = buildTelegramCostAlertsMessage(
+  // 5. Mensagem consolidada do Telegram
+  const msgs = buildTelegramProtheusAlertsMessages(
     [
       {
-        numeroNf: "000262330",
-        fornecedor: "INDUSTRIA ROSSI & CIA <LTDA>",
-        codigoMaterial: "000138000000812",
-        descricao: "CENTRAL WKXH90",
-        tipo: "alteracao_custo",
-        custoAnterior: 120,
-        ipiAnterior: 0,
-        custoNovo: 131.5889,
-        ipiNovo: 0,
-        custoFinalAnterior: 120,
-        custoFinalNovo: 131.5889,
-        variacaoPercentual: 9.66,
+        numeroNf: "000017832",
+        fornecedor: "001026/01 - MEGACABOS & CIA <LTDA>",
+        items: [
+          {
+            codigoMaterial: "001026000000003",
+            descricao: "CABO DE ALARME MULTICORES 4X50 ULTRA",
+            isNewCode: false,
+            custoAnterior: 0.4,
+            custoAtual: 0.442,
+            variacaoCustoPct: 10.5,
+            ipiAnterior: 3.25,
+            ipiAtual: 3.25,
+            custoFinalAtual: 0.4564,
+          },
+        ],
       },
     ],
     "https://erp.exemplo.com"
   );
   assert.equal(msgs.length, 1);
-  assert.ok(msgs[0].includes("000262330"));
-  assert.ok(msgs[0].includes("INDUSTRIA ROSSI &amp; CIA &lt;LTDA&gt;"));
-  assert.ok(msgs[0].includes("+9,66%"));
-  assert.ok(msgs[0].includes("/precificacao?tab=alertas"));
+  assert.ok(msgs[0].includes("000017832"));
+  assert.ok(msgs[0].includes("MEGACABOS &amp; CIA &lt;LTDA&gt;"));
+  assert.ok(msgs[0].includes("+10,50%"));
+  assert.ok(msgs[0].includes("/custos-protheus"));
 });

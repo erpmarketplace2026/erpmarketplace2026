@@ -3,53 +3,57 @@ import { z } from "zod";
 import { safeEqual } from "@/lib/security/crypto";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import {
-  evaluateBoletimCostComparison,
+  evaluateProtheusTriageStep,
+  extractValidBoletimTextsFromPayload,
   parseBoletimEntradaText,
+  type ExistingProtheusTriageRow,
 } from "@/lib/boletim/boletim-parser";
-import { resolveBoletimTextsFromPayload } from "@/lib/boletim/pdf-extractor";
 import {
-  sendTelegramCostAlertsNotification,
-  type TelegramCostAlertItem,
+  sendTelegramProtheusNotification,
+  type TelegramProtheusInvoiceAlert,
 } from "@/lib/boletim/telegram-notifier";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const boletimAttachmentSchema = z.object({
+const attachmentSchema = z.object({
   nome: z.string().default(""),
-  mimeType: z.string().default(""),
+  mimeType: z.string().default("text/plain"),
   texto: z.string().nullable().optional(),
   base64: z.string().nullable().optional(),
 });
 
-const boletimWebhookPayloadSchema = z.object({
+const webhookPayloadSchema = z.object({
   messageId: z.string().trim().min(1, "messageId obrigatório."),
   assunto: z.string().default(""),
   remetente: z.string().default(""),
   dataRecebimento: z.string().default(""),
   corpoTexto: z.string().default(""),
-  anexos: z.array(boletimAttachmentSchema).default([]),
+  anexos: z.array(attachmentSchema).default([]),
 });
 
-function verifyBoletimApiKey(providedKey: string | null): boolean {
-  const expectedKey = (process.env.BOLETIM_WEBHOOK_API_KEY ?? "").trim();
-  const provided = (providedKey ?? "").trim();
-  if (!expectedKey || !provided) return false;
-  return safeEqual(provided, expectedKey);
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
-async function resolveTargetOrganizationId(
+function verifyApiKey(providedKey: string | null): boolean {
+  const expected = (process.env.BOLETIM_WEBHOOK_API_KEY ?? "").trim();
+  const provided = (providedKey ?? "").trim();
+  if (!expected || !provided) return false;
+  return safeEqual(provided, expected);
+}
+
+async function resolveOrganizationId(
   admin: ReturnType<typeof createSupabaseAdminClient>,
   headerOrgId: string | null
 ): Promise<string | null> {
-  const explicitOrgId =
+  const explicit =
     headerOrgId?.trim() || process.env.BOLETIM_ORGANIZATION_ID?.trim() || "";
-
-  if (explicitOrgId) {
+  if (explicit) {
     const { data } = await admin
       .from("organizations")
       .select("id")
-      .eq("id", explicitOrgId)
+      .eq("id", explicit)
       .maybeSingle();
     if (data?.id) return String(data.id);
   }
@@ -64,10 +68,23 @@ async function resolveTargetOrganizationId(
   return firstOrg?.id ? String(firstOrg.id) : null;
 }
 
+function resolveFallbackIsoDate(rawIso?: string): string {
+  if (rawIso) {
+    const ts = Date.parse(rawIso);
+    if (Number.isFinite(ts)) {
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Sao_Paulo",
+      }).format(new Date(ts));
+    }
+  }
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+  }).format(new Date());
+}
+
 export async function POST(request: NextRequest) {
-  // 1. Autenticação estrita via x-api-key em tempo constante
-  const providedApiKey = request.headers.get("x-api-key");
-  if (!verifyBoletimApiKey(providedApiKey)) {
+  // 1. Validação estrita do header x-api-key
+  if (!verifyApiKey(request.headers.get("x-api-key"))) {
     return NextResponse.json(
       { ok: false, error: "Unauthorized" },
       { status: 401 }
@@ -75,14 +92,14 @@ export async function POST(request: NextRequest) {
   }
 
   const rawBody = await request.json().catch(() => null);
-  const parsed = boletimWebhookPayloadSchema.safeParse(rawBody);
+  const parsed = webhookPayloadSchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json(
       {
         ok: false,
         error:
           parsed.error.issues[0]?.message ||
-          "Payload inválido no webhook de Boletim de Entrada.",
+          "Payload inválido para Boletim de Entrada.",
       },
       { status: 400 }
     );
@@ -92,7 +109,7 @@ export async function POST(request: NextRequest) {
   const admin = createSupabaseAdminClient();
 
   try {
-    const organizationId = await resolveTargetOrganizationId(
+    const organizationId = await resolveOrganizationId(
       admin,
       request.headers.get("x-organization-id")
     );
@@ -103,54 +120,74 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. Idempotência por (organization_id, message_id)
-    const { data: alreadyRow, error: checkErr } = await admin
-      .from("boletins_entrada_processados")
-      .select("id, alertas_gerados, itens_extraidos")
+    // 2. Idempotência por messageId em `protheus_boletins_processados`
+    const { data: existingMsg, error: msgCheckErr } = await admin
+      .from("protheus_boletins_processados")
+      .select("id, numero_nf, total_itens")
       .eq("organization_id", organizationId)
       .eq("message_id", payload.messageId)
       .maybeSingle();
 
-    if (checkErr && (checkErr.code === "42P01" || checkErr.code === "PGRST205")) {
+    if (
+      msgCheckErr &&
+      (msgCheckErr.code === "42P01" || msgCheckErr.code === "PGRST205")
+    ) {
       return NextResponse.json(
         {
           ok: false,
           error:
-            "Tabelas de Boletim de Entrada ainda não aplicadas no Supabase. Execute a migration 20261230100000_create_boletim_alertas_custo.sql.",
+            "Tabelas protheus_* ainda não criadas no Supabase. Execute a migration 20261230120000_create_protheus_custos_module.sql.",
         },
         { status: 503 }
       );
     }
 
-    if (alreadyRow) {
+    if (existingMsg) {
       return NextResponse.json({
         ok: true,
         alreadyProcessed: true,
+        message: "Boletim já consta no histórico de processados.",
         messageId: payload.messageId,
-        itemsExtracted: alreadyRow.itens_extraidos,
-        alertsCreated: alreadyRow.alertas_gerados,
+        numeroNf: existingMsg.numero_nf,
+        totalItens: existingMsg.total_itens,
       });
     }
 
-    // 3. Extrai textos de corpoTexto, anexos .txt e anexos .pdf (base64)
-    const textSources = await resolveBoletimTextsFromPayload({
+    // 3. Lê apenas anexos .txt com "BOLETIM DE ENTRADA" (ou corpoTexto como fallback)
+    const validTexts = extractValidBoletimTextsFromPayload({
       corpoTexto: payload.corpoTexto,
       anexos: payload.anexos,
     });
 
-    const parsedInvoices = textSources.flatMap((txt) =>
-      parseBoletimEntradaText(txt)
-    );
-
-    // Deduplica notas caso o mesmo boletim tenha vindo no corpo E no anexo
-    const uniqueInvoicesMap = new Map<string, (typeof parsedInvoices)[number]>();
-    for (const inv of parsedInvoices) {
-      const invKey = `${inv.numeroNf}|${inv.fornecedor}|${inv.itens.length}`;
-      if (!uniqueInvoicesMap.has(invKey)) {
-        uniqueInvoicesMap.set(invKey, inv);
-      }
+    const rawInvoices = validTexts.flatMap((t) => parseBoletimEntradaText(t));
+    const uniqueInvoicesMap = new Map<string, (typeof rawInvoices)[number]>();
+    for (const inv of rawInvoices) {
+      const k = `${inv.numeroNf}|${inv.fornecedor}|${inv.itens.length}`;
+      if (!uniqueInvoicesMap.has(k)) uniqueInvoicesMap.set(k, inv);
     }
     const invoices = Array.from(uniqueInvoicesMap.values());
+
+    const fallbackDate = resolveFallbackIsoDate(payload.dataRecebimento);
+
+    if (invoices.length === 0) {
+      await admin.from("protheus_boletins_processados").insert({
+        organization_id: organizationId,
+        message_id: payload.messageId,
+        numero_nf: null,
+        fornecedor: null,
+        data_entrada: fallbackDate,
+        total_itens: 0,
+      });
+
+      return NextResponse.json({
+        ok: true,
+        alreadyProcessed: false,
+        messageId: payload.messageId,
+        totalItens: 0,
+        alertsGenerated: 0,
+        message: "Nenhum anexo ou texto contendo BOLETIM DE ENTRADA válido.",
+      });
+    }
 
     const allCodes = Array.from(
       new Set(
@@ -160,269 +197,271 @@ export async function POST(request: NextRequest) {
       )
     );
 
-    if (allCodes.length === 0) {
-      await admin.from("boletins_entrada_processados").insert({
-        organization_id: organizationId,
-        message_id: payload.messageId,
-        numero_nf: null,
-        fornecedor: null,
-        assunto: payload.assunto || null,
-        remetente: payload.remetente || null,
-        data_recebimento: payload.dataRecebimento
-          ? new Date(payload.dataRecebimento).toISOString()
-          : null,
-        itens_extraidos: 0,
-        alertas_gerados: 0,
-        telegram_notificado: false,
+    // 4. Consultas em LOTE: triagem existente, última entrada histórica e vínculo com Produtos ERP
+    const [triagemRes, histRes, erpByCodeRes, erpBySkuRes, linksRes] =
+      await Promise.all([
+        admin
+          .from("protheus_custos_triagem")
+          .select("*")
+          .eq("organization_id", organizationId)
+          .in("codigo_material", allCodes),
+        admin
+          .from("protheus_custos_historico")
+          .select("codigo_material, numero_nf, custo_unitario, data_entrada, created_at")
+          .eq("organization_id", organizationId)
+          .in("codigo_material", allCodes)
+          .order("data_entrada", { ascending: false })
+          .order("created_at", { ascending: false }),
+        admin
+          .from("erp_products")
+          .select("id, code, sku")
+          .eq("organization_id", organizationId)
+          .in("code", allCodes),
+        admin
+          .from("erp_products")
+          .select("id, code, sku")
+          .eq("organization_id", organizationId)
+          .in("sku", allCodes),
+        admin
+          .from("pricing_code_links")
+          .select("internal_product_id, external_code")
+          .eq("organization_id", organizationId)
+          .eq("external_system", "protheus")
+          .eq("link_status", "confirmed")
+          .in("external_code", allCodes),
+      ]);
+
+    const existingTriageByCode = new Map<string, ExistingProtheusTriageRow>();
+    for (const row of triagemRes.data ?? []) {
+      existingTriageByCode.set(String(row.codigo_material).toUpperCase(), {
+        id: String(row.id),
+        codigo_material: String(row.codigo_material).toUpperCase(),
+        custo_anterior:
+          row.custo_anterior != null ? Number(row.custo_anterior) : null,
+        custo_atual: Number(row.custo_atual || 0),
+        ipi_anterior: row.ipi_anterior != null ? Number(row.ipi_anterior) : null,
+        ipi_atual: Number(row.ipi_atual || 0),
+        custo_final_anterior:
+          row.custo_final_anterior != null
+            ? Number(row.custo_final_anterior)
+            : null,
+        custo_final_atual: Number(row.custo_final_atual || 0),
+        variacao_custo_pct:
+          row.variacao_custo_pct != null ? Number(row.variacao_custo_pct) : null,
+        variacao_ipi_diff:
+          row.variacao_ipi_diff != null ? Number(row.variacao_ipi_diff) : null,
+        status: row.status,
+        alteracao_pendente: Boolean(row.alteracao_pendente),
+        produto_erp_id: row.produto_erp_id ? String(row.produto_erp_id) : null,
       });
-
-      return NextResponse.json({
-        ok: true,
-        alreadyProcessed: false,
-        messageId: payload.messageId,
-        itemsExtracted: 0,
-        alertsCreated: 0,
-        note: "Nenhum item tabular de Boletim de Entrada encontrado no payload.",
-      });
     }
 
-    // 4. Consulta em LOTE produtos e vínculos De-Para no ERP (zero N+1!)
-    const [linksRes, byCodeRes, bySkuRes] = await Promise.all([
-      admin
-        .from("pricing_code_links")
-        .select("internal_product_id, external_code")
-        .eq("organization_id", organizationId)
-        .eq("external_system", "protheus")
-        .eq("link_status", "confirmed")
-        .in("external_code", allCodes),
-      admin
-        .from("erp_products")
-        .select("id, code, sku, name, manual_cost, total_cost")
-        .eq("organization_id", organizationId)
-        .in("code", allCodes),
-      admin
-        .from("erp_products")
-        .select("id, code, sku, name, manual_cost, total_cost")
-        .eq("organization_id", organizationId)
-        .in("sku", allCodes),
-    ]);
-
-    const linkedProdIds = Array.from(
-      new Set(
-        (linksRes.data ?? [])
-          .map((l: any) => l.internal_product_id)
-          .filter(Boolean)
-          .map((id: any) => String(id))
-      )
-    );
-
-    const extraLinkedProdsRes =
-      linkedProdIds.length > 0
-        ? await admin
-            .from("erp_products")
-            .select("id, code, sku, name, manual_cost, total_cost")
-            .eq("organization_id", organizationId)
-            .in("id", linkedProdIds)
-        : { data: [] };
-
-    interface ErpProdLite {
-      id: string;
-      code: string;
-      sku: string;
-      name: string;
-      manualCost: number;
-      totalCost: number;
-    }
-
-    const prodById = new Map<string, ErpProdLite>();
-    const prodByCode = new Map<string, ErpProdLite>();
-    const prodBySku = new Map<string, ErpProdLite>();
-
-    for (const raw of [
-      ...(byCodeRes.data ?? []),
-      ...(bySkuRes.data ?? []),
-      ...(extraLinkedProdsRes.data ?? []),
-    ]) {
-      const p: ErpProdLite = {
-        id: String(raw.id),
-        code: String(raw.code || "").trim().toUpperCase(),
-        sku: String(raw.sku || "").trim().toUpperCase(),
-        name: String(raw.name || ""),
-        manualCost: Number(raw.manual_cost || 0),
-        totalCost: Number(raw.total_cost || 0),
-      };
-      prodById.set(p.id, p);
-      if (p.code) prodByCode.set(p.code, p);
-      if (p.sku) prodBySku.set(p.sku, p);
-    }
-
-    const linkCodeToProdId = new Map<string, string>();
-    for (const l of linksRes.data ?? []) {
-      const extCode = String(l.external_code || "").trim().toUpperCase();
-      if (extCode && l.internal_product_id) {
-        linkCodeToProdId.set(extCode, String(l.internal_product_id));
+    // Último custo histórico conhecido de cada código (para calcular variacao_pct no histórico)
+    const lastHistCostByCode = new Map<string, { numeroNf: string; custoUnitario: number }>();
+    for (const h of histRes.data ?? []) {
+      const code = String(h.codigo_material).toUpperCase();
+      if (!lastHistCostByCode.has(code)) {
+        lastHistCostByCode.set(code, {
+          numeroNf: String(h.numero_nf || ""),
+          custoUnitario: Number(h.custo_unitario || 0),
+        });
       }
     }
 
-    // 5. Busca em LOTE os custos/IPI atuais em `pricing_product_costs`
-    const allMatchedProdIds = Array.from(prodById.keys());
-    const costsRes =
-      allMatchedProdIds.length > 0
-        ? await admin
-            .from("pricing_product_costs")
-            .select("product_id, cost_amount, ipi_pct_points")
-            .eq("organization_id", organizationId)
-            .in("product_id", allMatchedProdIds)
-        : { data: [] };
-
-    const pricingCostByProdId = new Map<
-      string,
-      { costAmount: number | null; ipiPctPoints: number | null }
-    >();
-    for (const c of costsRes.data ?? []) {
-      pricingCostByProdId.set(String(c.product_id), {
-        costAmount: c.cost_amount != null ? Number(c.cost_amount) : null,
-        ipiPctPoints: c.ipi_pct_points != null ? Number(c.ipi_pct_points) : null,
-      });
+    // Mapa código -> produto_erp_id já cadastrado em erp_products (se houver)
+    const erpProductIdByCode = new Map<string, string>();
+    for (const p of [...(erpByCodeRes.data ?? []), ...(erpBySkuRes.data ?? [])]) {
+      if (p.code) erpProductIdByCode.set(String(p.code).trim().toUpperCase(), String(p.id));
+      if (p.sku) erpProductIdByCode.set(String(p.sku).trim().toUpperCase(), String(p.id));
+    }
+    for (const l of linksRes.data ?? []) {
+      if (l.external_code && l.internal_product_id) {
+        erpProductIdByCode.set(
+          String(l.external_code).trim().toUpperCase(),
+          String(l.internal_product_id)
+        );
+      }
     }
 
-    // 6. Avalia cada item extraído (NUNCA altera custos automaticamente!)
-    const alertRowsToInsert: Array<Record<string, unknown>> = [];
-    const telegramAlerts: TelegramCostAlertItem[] = [];
-    let totalItemsCount = 0;
+    const historicoRowsToUpsert: Array<Record<string, unknown>> = [];
+    const triagemRowsToUpsert = new Map<string, Record<string, unknown>>();
+    const telegramInvoices: TelegramProtheusInvoiceAlert[] = [];
+    let totalExtractedItems = 0;
 
     for (const inv of invoices) {
+      const dataEntrada = inv.dataEntradaIso || fallbackDate;
+      const numeroNf = inv.numeroNf || `MSG-${payload.messageId.slice(-10)}`;
+      const telegramItems: TelegramProtheusInvoiceAlert["items"] = [];
+
       for (const item of inv.itens) {
-        totalItemsCount += 1;
-        const codeKey = item.codigoMaterial.trim().toUpperCase();
-        const linkedId = linkCodeToProdId.get(codeKey);
-        const matchedProd =
-          (linkedId ? prodById.get(linkedId) : undefined) ??
-          prodByCode.get(codeKey) ??
-          prodBySku.get(codeKey) ??
-          null;
+        totalExtractedItems += 1;
+        const code = item.codigoMaterial.trim().toUpperCase();
 
-        const pricingCost = matchedProd
-          ? pricingCostByProdId.get(matchedProd.id)
-          : undefined;
+        // 4.1 Histórico anual: calcula variacao_pct vs entrada imediatamente anterior
+        const prevHist = lastHistCostByCode.get(code);
+        const variacaoHistPct =
+          prevHist &&
+          prevHist.numeroNf !== numeroNf &&
+          prevHist.custoUnitario > 0
+            ? round2(
+                ((item.custoUnitarioReal - prevHist.custoUnitario) /
+                  prevHist.custoUnitario) *
+                  100
+              )
+            : null;
 
-        const previousCost = matchedProd
-          ? pricingCost?.costAmount != null && pricingCost.costAmount > 0
-            ? pricingCost.costAmount
-            : matchedProd.manualCost > 0
-            ? matchedProd.manualCost
-            : matchedProd.totalCost > 0
-            ? matchedProd.totalCost
-            : null
-          : null;
+        historicoRowsToUpsert.push({
+          organization_id: organizationId,
+          codigo_material: code,
+          numero_nf: numeroNf,
+          fornecedor: inv.fornecedor || null,
+          data_entrada: dataEntrada,
+          quantidade: item.quantidadeTotal,
+          custo_unitario: item.custoUnitarioReal,
+          ipi: item.ipiPct,
+          custo_final: item.custoFinalComIpi,
+          variacao_pct: variacaoHistPct,
+        });
 
-        const previousIpi = matchedProd
-          ? pricingCost?.ipiPctPoints != null
-            ? pricingCost.ipiPctPoints
-            : 0
-          : null;
+        lastHistCostByCode.set(code, {
+          numeroNf,
+          custoUnitario: item.custoUnitarioReal,
+        });
 
-        const evaluation = evaluateBoletimCostComparison({
-          produtoId: matchedProd?.id ?? null,
-          custoAnterior: previousCost,
-          ipiAnterior: previousIpi,
-          custoNovo: item.custoUnitarioReal,
+        // 4.2 Triagem consolidada (1 linha por codigo_material, NUNCA altera erp_products automaticamente!)
+        const existingTriage = existingTriageByCode.get(code) ?? null;
+        const evalTriage = evaluateProtheusTriageStep({
+          existing: existingTriage,
+          custoUnitarioNovo: item.custoUnitarioReal,
           ipiNovo: item.ipiPct,
         });
 
-        if (!evaluation.shouldAlert) {
-          continue;
-        }
+        const resolvedProdutoErpId =
+          existingTriage?.produto_erp_id ?? erpProductIdByCode.get(code) ?? null;
 
-        alertRowsToInsert.push({
+        triagemRowsToUpsert.set(code, {
           organization_id: organizationId,
-          message_id: payload.messageId,
-          numero_nf: inv.numeroNf || "",
-          fornecedor: inv.fornecedor || "",
-          codigo_material: codeKey,
+          codigo_material: code,
           descricao: item.descricao,
-          unidade: item.unidade || null,
+          unidade: item.unidade || "UN",
           ncm: item.ncm || null,
-          quantidade_total: item.quantidadeTotal,
-          valor_total_nf: item.valorTotalNf,
-          produto_id: matchedProd?.id ?? null,
-          custo_anterior: evaluation.custoAnterior,
-          ipi_anterior: evaluation.ipiAnterior,
-          custo_novo: evaluation.custoNovo,
-          ipi_novo: evaluation.ipiNovo,
-          custo_final_anterior: evaluation.custoFinalAnterior,
-          custo_final_novo: evaluation.custoFinalNovo,
-          variacao_percentual: evaluation.variacaoPercentual,
-          tipo: evaluation.tipo,
-          status: "pendente",
+          fornecedor: inv.fornecedor || null,
+          ultima_nf: numeroNf,
+          data_ultima_entrada: dataEntrada,
+          custo_anterior: evalTriage.custoAnterior,
+          custo_atual: evalTriage.custoAtual,
+          ipi_anterior: evalTriage.ipiAnterior,
+          ipi_atual: evalTriage.ipiAtual,
+          custo_final_anterior: evalTriage.custoFinalAnterior,
+          custo_final_atual: evalTriage.custoFinalAtual,
+          variacao_custo_pct: evalTriage.variacaoCustoPct,
+          variacao_ipi_diff: evalTriage.variacaoIpiDiff,
+          status: evalTriage.status,
+          alteracao_pendente: evalTriage.alteracaoPendente,
+          produto_erp_id: resolvedProdutoErpId,
         });
 
-        telegramAlerts.push({
-          numeroNf: inv.numeroNf || "",
-          fornecedor: inv.fornecedor || "",
-          codigoMaterial: codeKey,
-          descricao: item.descricao,
-          tipo: evaluation.tipo,
-          custoAnterior: evaluation.custoAnterior,
-          ipiAnterior: evaluation.ipiAnterior,
-          custoNovo: evaluation.custoNovo,
-          ipiNovo: evaluation.ipiNovo,
-          custoFinalAnterior: evaluation.custoFinalAnterior,
-          custoFinalNovo: evaluation.custoFinalNovo,
-          variacaoPercentual: evaluation.variacaoPercentual,
+        // Atualiza mapa em memória caso a mesma requisição traga 2 notas seguidas do mesmo código
+        existingTriageByCode.set(code, {
+          id: existingTriage?.id ?? "",
+          codigo_material: code,
+          custo_anterior: evalTriage.custoAnterior,
+          custo_atual: evalTriage.custoAtual,
+          ipi_anterior: evalTriage.ipiAnterior,
+          ipi_atual: evalTriage.ipiAtual,
+          custo_final_anterior: evalTriage.custoFinalAnterior,
+          custo_final_atual: evalTriage.custoFinalAtual,
+          variacao_custo_pct: evalTriage.variacaoCustoPct,
+          variacao_ipi_diff: evalTriage.variacaoIpiDiff,
+          status: evalTriage.status,
+          alteracao_pendente: evalTriage.alteracaoPendente,
+          produto_erp_id: resolvedProdutoErpId,
+        });
+
+        if (evalTriage.shouldNotifyTelegram) {
+          telegramItems.push({
+            codigoMaterial: code,
+            descricao: item.descricao,
+            isNewCode: evalTriage.isNewCode,
+            custoAnterior: evalTriage.custoAnterior,
+            custoAtual: evalTriage.custoAtual,
+            variacaoCustoPct: evalTriage.variacaoCustoPct,
+            ipiAnterior: evalTriage.ipiAnterior,
+            ipiAtual: evalTriage.ipiAtual,
+            custoFinalAtual: evalTriage.custoFinalAtual,
+          });
+        }
+      }
+
+      if (telegramItems.length > 0) {
+        telegramInvoices.push({
+          numeroNf,
+          fornecedor: inv.fornecedor || "Fornecedor não informado",
+          items: telegramItems,
         });
       }
     }
 
-    if (alertRowsToInsert.length > 0) {
-      const { error: insertAlertsErr } = await admin
-        .from("alertas_custo")
-        .upsert(alertRowsToInsert, {
-          onConflict: "organization_id,message_id,numero_nf,codigo_material",
+    // 5. Gravações em LOTE enxutas (zero texto bruto salvo!)
+    if (historicoRowsToUpsert.length > 0) {
+      const { error: histErr } = await admin
+        .from("protheus_custos_historico")
+        .upsert(historicoRowsToUpsert, {
+          onConflict: "organization_id,codigo_material,numero_nf",
         });
 
-      if (insertAlertsErr) {
+      if (histErr) {
         return NextResponse.json(
-          {
-            ok: false,
-            error: `Falha ao gravar alertas_custo: ${insertAlertsErr.message}`,
-          },
+          { ok: false, error: `Erro ao gravar histórico: ${histErr.message}` },
           { status: 500 }
         );
       }
     }
 
-    // 7. Notificação consolidada no Telegram (apenas se houver >= 1 alerta)
-    const telegramOutcome =
-      telegramAlerts.length > 0
-        ? await sendTelegramCostAlertsNotification(telegramAlerts)
-        : { sent: false, reason: "no_alerts" };
+    const triagemBatch = Array.from(triagemRowsToUpsert.values());
+    if (triagemBatch.length > 0) {
+      const { error: triErr } = await admin
+        .from("protheus_custos_triagem")
+        .upsert(triagemBatch, {
+          onConflict: "organization_id,codigo_material",
+        });
 
-    // 8. Registra o boletim como processado para idempotência
+      if (triErr) {
+        return NextResponse.json(
+          { ok: false, error: `Erro ao gravar triagem: ${triErr.message}` },
+          { status: 500 }
+        );
+      }
+    }
+
     const firstInv = invoices[0];
-    const parsedRecvTs = Date.parse(payload.dataRecebimento);
-    await admin.from("boletins_entrada_processados").insert({
+    await admin.from("protheus_boletins_processados").insert({
       organization_id: organizationId,
       message_id: payload.messageId,
       numero_nf: firstInv?.numeroNf || null,
       fornecedor: firstInv?.fornecedor || null,
-      assunto: payload.assunto || null,
-      remetente: payload.remetente || null,
-      data_recebimento: Number.isFinite(parsedRecvTs)
-        ? new Date(parsedRecvTs).toISOString()
-        : null,
-      itens_extraidos: totalItemsCount,
-      alertas_gerados: alertRowsToInsert.length,
-      telegram_notificado: telegramOutcome.sent,
+      data_entrada: firstInv?.dataEntradaIso || fallbackDate,
+      total_itens: totalExtractedItems,
     });
+
+    // 6. Notificação consolidada no Telegram quando houver ao menos 1 item novo ou alterado
+    const telegramOutcome =
+      telegramInvoices.length > 0
+        ? await sendTelegramProtheusNotification(telegramInvoices)
+        : { sent: false, reason: "no_changes" };
+
+    const alertsCount = telegramInvoices.reduce(
+      (acc, inv) => acc + inv.items.length,
+      0
+    );
 
     return NextResponse.json({
       ok: true,
       alreadyProcessed: false,
       messageId: payload.messageId,
       invoicesParsed: invoices.length,
-      itemsExtracted: totalItemsCount,
-      alertsCreated: alertRowsToInsert.length,
+      totalItens: totalExtractedItems,
+      alertsGenerated: alertsCount,
       telegramSent: telegramOutcome.sent,
       telegramReason: telegramOutcome.reason ?? null,
     });

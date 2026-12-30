@@ -32,7 +32,6 @@ import {
   type PricingProfileRecordDto,
 } from "@/lib/pricing/pricing-client";
 import { CodeLinksDeParaTab } from "./CodeLinksDeParaTab";
-import { CostAlertsTab } from "./CostAlertsTab";
 import { ListingsAndSimulatorTab } from "./ListingsAndSimulatorTab";
 import { ListingSimulationDrawer } from "./ListingSimulationDrawer";
 import { ProfilesAndFormulasTab } from "./ProfilesAndFormulasTab";
@@ -40,22 +39,15 @@ import { ProfilesAndFormulasTab } from "./ProfilesAndFormulasTab";
 interface PrecificacaoWorkspaceProps {
   initialSettings: PricingOrgSettings;
   initialPermissions: PricingPermissionsDto;
-  initialTab?: PricingMainTab;
 }
 
-type PricingMainTab =
-  | "listings"
-  | "cost_alerts"
-  | "profiles_formulas"
-  | "code_links";
+type PricingMainTab = "listings" | "profiles_formulas" | "code_links";
 
 export function PrecificacaoWorkspace({
   initialSettings,
   initialPermissions,
-  initialTab = "listings",
 }: PrecificacaoWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<PricingMainTab>(initialTab);
-  const [pendingCostAlertsCount, setPendingCostAlertsCount] = useState<number>(0);
+  const [activeTab, setActiveTab] = useState<PricingMainTab>("listings");
 
   const [stores, setStores] = useState<StoreScopeAccount[]>([]);
   const { selectedStore, setSelectedStore } = useStoreScope(stores);
@@ -186,29 +178,8 @@ export function PrecificacaoWorkspace({
   );
 
   useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
-
-  const loadCostAlertsCount = useCallback(async () => {
-    try {
-      const res = await fetch("/api/pricing/cost-alerts?countOnly=true", {
-        cache: "no-store",
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (typeof json?.pendingCount === "number") {
-          setPendingCostAlertsCount(json.pendingCount);
-        }
-      }
-    } catch {
-      // Silencioso
-    }
-  }, []);
-
-  useEffect(() => {
     loadMetadata();
-    void loadCostAlertsCount();
-  }, [loadMetadata, loadCostAlertsCount]);
+  }, [loadMetadata]);
 
   useEffect(() => {
     loadListings(1, pagination.pageSize);
@@ -294,24 +265,6 @@ export function PrecificacaoWorkspace({
 
           <button
             type="button"
-            onClick={() => setActiveTab("cost_alerts")}
-            className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
-              activeTab === "cost_alerts"
-                ? "border-sky-600 text-sky-800"
-                : "border-transparent text-slate-500 hover:text-slate-900"
-            }`}
-          >
-            <BellRing className="w-3.5 h-3.5" />
-            <span>Alertas de Custo (Boletim NF)</span>
-            {pendingCostAlertsCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold">
-                {pendingCostAlertsCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveTab("profiles_formulas")}
             className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
               activeTab === "profiles_formulas"
@@ -340,27 +293,6 @@ export function PrecificacaoWorkspace({
         {/* Contexto exclusivo de Anúncios (Visão por Loja + Banner de Margem + 6 KPIs do Semáforo) */}
         {activeTab === "listings" && (
           <>
-            {/* Banner enxuto de Boletim de Entrada: aparece SOMENTE quando há NF nova pendente de aprovação */}
-            {pendingCostAlertsCount > 0 && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-950 shadow-2xs">
-                <div className="flex items-center gap-2">
-                  <BellRing className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>
-                    <strong>Boletim de Entrada (NF):</strong> você tem{" "}
-                    <strong>{pendingCostAlertsCount}</strong> alteração(ões) de custo/IPI
-                    aguardando aprovação antes de atualizar a precificação.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("cost_alerts")}
-                  className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold shrink-0"
-                >
-                  Revisar Custos ({pendingCostAlertsCount})
-                </button>
-              </div>
-            )}
-
             {/* Barra Multi-Loja Global do ERP */}
             <StoreScopeBar
           stores={stores}
@@ -641,13 +573,6 @@ export function PrecificacaoWorkspace({
           <CodeLinksDeParaTab
             permissions={initialPermissions}
             onLinksChanged={handleRefreshAll}
-          />
-        )}
-
-        {activeTab === "cost_alerts" && (
-          <CostAlertsTab
-            onPendingCountChange={setPendingCostAlertsCount}
-            onCostApproved={handleRefreshAll}
           />
         )}
       </main>
