@@ -224,7 +224,7 @@ export function FreightQuotesSheetTab({ refreshSignal = 0 }: FreightQuotesSheetT
                     Frete Cot. 1
                   </th>
                   <th className="px-2.5 py-2 text-center whitespace-nowrap bg-emerald-50 text-emerald-900">
-                    Prazo (d.ú.)
+                    Prazo Transp. (d.ú.)
                   </th>
                   <th className="px-2.5 py-2 whitespace-nowrap bg-emerald-50 text-emerald-900">
                     Nº Cot. 1
@@ -243,6 +243,9 @@ export function FreightQuotesSheetTab({ refreshSignal = 0 }: FreightQuotesSheetT
                   </th>
                   <th className="px-2.5 py-2 text-right whitespace-nowrap bg-emerald-600 text-white">
                     Informado Cliente
+                  </th>
+                  <th className="px-2.5 py-2 text-center whitespace-nowrap bg-emerald-700 text-white">
+                    Dias Úteis Inf. Cliente
                   </th>
                   <th className="px-2 py-2 text-center"></th>
                 </tr>
@@ -297,6 +300,9 @@ export function FreightQuotesSheetTab({ refreshSignal = 0 }: FreightQuotesSheetT
                     </td>
                     <td className="px-2.5 py-2 text-right font-mono font-extrabold whitespace-nowrap bg-emerald-50 text-emerald-950">
                       R$ {formatCurrencyValuePtBr(q.freightInformedAmount)}
+                    </td>
+                    <td className="px-2.5 py-2 text-center font-mono font-extrabold whitespace-nowrap bg-emerald-100/70 text-emerald-950">
+                      {q.informedDeliveryBusinessDays ?? q.deliveryBusinessDays ?? "—"}
                     </td>
                     <td className="px-2 py-2 text-center">
                       <button

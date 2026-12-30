@@ -63,6 +63,7 @@ export interface FreightQuoteDraftSnapshot {
   freightQuote2Amount: number;
   quote2Code: string | null;
   freightPriceRs: number;
+  carrierDeliveryBusinessDays: number | null;
   deliveryBusinessDays: string;
   quoteCode: string | null;
   savedSignature: string | null;
@@ -477,6 +478,7 @@ export function FreightQuoteBuilderCard({
         q2: calc.freightQuote2Amount,
         q2c: quote2Code.trim().toUpperCase(),
         inf: effectiveInformedAmount,
+        cdays: baseDeliveryDaysNum,
         days: effectiveDeliveryDaysPadded,
       }),
     [
@@ -490,6 +492,7 @@ export function FreightQuoteBuilderCard({
       calc.freightQuote2Amount,
       quote2Code,
       effectiveInformedAmount,
+      baseDeliveryDaysNum,
       effectiveDeliveryDaysPadded,
     ]
   );
@@ -510,6 +513,8 @@ export function FreightQuoteBuilderCard({
       freightQuote2Amount: calc.freightQuote2Amount,
       quote2Code: quote2Code.trim() ? quote2Code.trim().toUpperCase() : null,
       freightPriceRs: effectiveInformedAmount,
+      carrierDeliveryBusinessDays:
+        baseDeliveryDaysNum > 0 ? baseDeliveryDaysNum : null,
       deliveryBusinessDays: effectiveDeliveryDaysPadded,
       quoteCode: activeQuoteCode || null,
       savedSignature,
@@ -531,6 +536,7 @@ export function FreightQuoteBuilderCard({
     calc.freightQuote2Amount,
     quote2Code,
     effectiveInformedAmount,
+    baseDeliveryDaysNum,
     effectiveDeliveryDaysPadded,
     activeQuoteCode,
     savedSignature,
@@ -673,6 +679,8 @@ export function FreightQuoteBuilderCard({
         productInvoiceValue: calc.productInvoiceValue,
         freightQuote1Amount: calc.freightQuote1Amount,
         deliveryBusinessDays:
+          baseDeliveryDaysNum > 0 ? baseDeliveryDaysNum : null,
+        informedDeliveryBusinessDays:
           effectiveDeliveryDaysNum > 0 ? effectiveDeliveryDaysNum : null,
         quote1Code: quote1Code.trim() || null,
         freightQuote2Amount: calc.freightQuote2Amount,

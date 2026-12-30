@@ -23,6 +23,7 @@ const createQuoteSchema = z.object({
   productInvoiceValue: z.number().min(0).default(0),
   freightQuote1Amount: z.number().min(0).default(0),
   deliveryBusinessDays: z.number().int().min(0).max(120).nullable().optional(),
+  informedDeliveryBusinessDays: z.number().int().min(0).max(120).nullable().optional(),
   quote1Code: z.string().trim().max(60).nullable().optional(),
   freightQuote2Amount: z.number().min(0).default(0),
   quote2Code: z.string().trim().max(60).nullable().optional(),
@@ -38,6 +39,15 @@ function isMissingTableError(err: any): boolean {
     code === "42P01" ||
     code === "PGRST205" ||
     msg.includes("freight_quotes_log") && (msg.includes("does not exist") || msg.includes("not find"))
+  );
+}
+
+function isMissingInformedDaysColumnError(err: any): boolean {
+  const code = String(err?.code || "");
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    (code === "42703" || code === "PGRST204") &&
+    msg.includes("informed_delivery_business_days")
   );
 }
 
@@ -65,6 +75,10 @@ function mapRow(row: any) {
     marginPct: Number(row.margin_pct ?? 5),
     freightWithMarginAmount: Number(row.freight_with_margin_amount || 0),
     freightInformedAmount: Number(row.freight_informed_amount || 0),
+    informedDeliveryBusinessDays:
+      row.informed_delivery_business_days != null
+        ? Number(row.informed_delivery_business_days)
+        : null,
     notes: row.notes ? String(row.notes) : null,
     createdAt: String(row.created_at),
   };
@@ -220,6 +234,8 @@ export async function POST(request: NextRequest) {
       margin_pct: calc.marginPct,
       freight_with_margin_amount: calc.freightWithMarginAmount,
       freight_informed_amount: informedAmount,
+      informed_delivery_business_days:
+        input.informedDeliveryBusinessDays ?? input.deliveryBusinessDays ?? null,
       notes: input.notes || null,
     };
 
@@ -257,21 +273,30 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const { data, error } = existingId
-      ? await admin
-          .from("freight_quotes_log")
-          .update(rowPayload)
-          .eq("id", existingId)
-          .select("*")
-          .single()
-      : await admin
-          .from("freight_quotes_log")
-          .insert({
-            ...rowPayload,
-            created_by: auth.userId,
-          })
-          .select("*")
-          .single();
+    const executeWrite = async (payloadToSave: Record<string, unknown>) =>
+      existingId
+        ? admin
+            .from("freight_quotes_log")
+            .update(payloadToSave)
+            .eq("id", existingId)
+            .select("*")
+            .single()
+        : admin
+            .from("freight_quotes_log")
+            .insert({
+              ...payloadToSave,
+              created_by: auth.userId,
+            })
+            .select("*")
+            .single();
+
+    let { data, error } = await executeWrite(rowPayload);
+    if (error && isMissingInformedDaysColumnError(error)) {
+      const { informed_delivery_business_days: _omit, ...fallbackPayload } = rowPayload;
+      const retry = await executeWrite(fallbackPayload);
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       if (isMissingTableError(error)) {

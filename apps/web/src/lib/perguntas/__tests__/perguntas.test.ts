@@ -178,6 +178,7 @@ test("Perguntas: calcula cotação em 2 etapas (NF cheia + 5% + arredondamento) 
       productInvoiceValue: 856.99,
       freightQuote1Amount: 199.06,
       deliveryBusinessDays: 13,
+      informedDeliveryBusinessDays: 14,
       quote1Code: null,
       fullInvoiceValue: calc.fullInvoiceValue,
       freightQuote2Amount: 199.0,
@@ -188,7 +189,7 @@ test("Perguntas: calcula cotação em 2 etapas (NF cheia + 5% + arredondamento) 
   ]);
 
   assert.ok(csv.startsWith("\uFEFF"));
-  assert.ok(csv.includes("29/11/2026;Translovato;Vanessa (VANASEIXAS);01 placa;48289000;Mata de São João;BA - Bahia;856,99;199,06;13;;1.056,05;199,00;15BEAFB7E5;208,95;209,00"));
+  assert.ok(csv.includes("29/11/2026;Translovato;Vanessa (VANASEIXAS);01 placa;48289000;Mata de São João;BA - Bahia;856,99;199,06;13;;1.056,05;199,00;15BEAFB7E5;208,95;209,00;14"));
 });
 
 test("Perguntas: calcula métricas da Etapa 4 Translovato (cm/mm -> metros, × Qtd e payload Etapas 1, 2 e 4)", () => {

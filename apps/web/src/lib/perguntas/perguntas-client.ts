@@ -180,6 +180,7 @@ export interface FreightQuoteLogDto {
   marginPct: number;
   freightWithMarginAmount: number;
   freightInformedAmount: number;
+  informedDeliveryBusinessDays: number | null;
   notes: string | null;
   createdAt: string;
 }
@@ -203,6 +204,7 @@ export interface CreateFreightQuotePayload {
   quote2Code?: string | null;
   marginPct?: number;
   freightInformedAmount?: number;
+  informedDeliveryBusinessDays?: number | null;
   notes?: string | null;
 }
 

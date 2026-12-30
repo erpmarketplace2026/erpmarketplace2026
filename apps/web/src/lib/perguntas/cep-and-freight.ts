@@ -873,6 +873,7 @@ export interface FreightQuoteCsvRow {
   quote2Code: string | null;
   freightWithMarginAmount: number;
   freightInformedAmount: number;
+  informedDeliveryBusinessDays?: number | null;
 }
 
 function escapeCsvCell(val: string | number | null | undefined): string {
@@ -900,13 +901,14 @@ export function buildFreightQuotesCsv(rows: FreightQuoteCsvRow[]): string {
     "ESTADO",
     "Valor da nota - Somente produtos (R$)",
     "FRETE R$ somente produtos (cot. 1)",
-    "Prazo de entrega - Dias Uteis",
+    "Prazo Transp. - Dias Uteis",
     "Numero Cotacao (cot. 1)",
     "Valor da nota - Anuncio + FRETE (R$)",
     "FRETE NF cheia (cot. 2) (R$)",
     "Numero Cotacao (cot. 2)",
     "VALOR (R$) FRETE (cot. 2 + 5%)",
     "Frete informado ao Cliente (R$)",
+    "Prazo informado ao Cliente - Dias Uteis",
   ];
 
   const lines = [headers.map(escapeCsvCell).join(";")];
@@ -929,6 +931,11 @@ export function buildFreightQuotesCsv(rows: FreightQuoteCsvRow[]): string {
         r.quote2Code ?? "",
         formatCurrencyValuePtBr(r.freightWithMarginAmount),
         formatCurrencyValuePtBr(r.freightInformedAmount),
+        r.informedDeliveryBusinessDays != null
+          ? String(r.informedDeliveryBusinessDays)
+          : r.deliveryBusinessDays != null
+          ? String(r.deliveryBusinessDays)
+          : "",
       ]
         .map(escapeCsvCell)
         .join(";")

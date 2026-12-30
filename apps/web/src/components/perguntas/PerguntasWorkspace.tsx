@@ -438,9 +438,16 @@ export function PerguntasWorkspace() {
             sheetNote = " (Cotação já estava salva na planilha, sem duplicar.)";
           } else {
             try {
-              const daysNum = Number(
+              const informedDaysNum = Number(
                 String(draft.deliveryBusinessDays || "").replace(/\D/g, "")
               );
+              const carrierDaysNum =
+                draft.carrierDeliveryBusinessDays != null &&
+                draft.carrierDeliveryBusinessDays > 0
+                  ? draft.carrierDeliveryBusinessDays
+                  : Number.isFinite(informedDaysNum) && informedDaysNum > 0
+                  ? informedDaysNum
+                  : null;
               const saveRes = await apiSaveFreightQuote({
                 channel: "mercadolivre",
                 carrierName: draft.carrierName || "Translovato",
@@ -453,8 +460,11 @@ export function PerguntasWorkspace() {
                 questionId: activeQuestion.id,
                 productInvoiceValue: draft.productInvoiceValue,
                 freightQuote1Amount: draft.freightQuote1Amount,
-                deliveryBusinessDays:
-                  Number.isFinite(daysNum) && daysNum > 0 ? daysNum : null,
+                deliveryBusinessDays: carrierDaysNum,
+                informedDeliveryBusinessDays:
+                  Number.isFinite(informedDaysNum) && informedDaysNum > 0
+                    ? informedDaysNum
+                    : carrierDaysNum,
                 quote1Code: draft.quote1Code,
                 freightQuote2Amount: draft.freightQuote2Amount,
                 quote2Code: draft.quote2Code,
