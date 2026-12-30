@@ -11,7 +11,11 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
-export default async function PrecificacaoPage() {
+export default async function PrecificacaoPage({
+  searchParams,
+}: {
+  searchParams?: { tab?: string };
+}) {
   const auth = await getAuthContext();
   const db = createSupabaseAdminClient() as unknown as PricingDbClient;
   const access = await resolveServerPricingPageAccess({ db, auth });
@@ -81,6 +85,7 @@ export default async function PrecificacaoPage() {
     <PrecificacaoWorkspace
       initialSettings={access.settings}
       initialPermissions={access.permissions}
+      initialTab={searchParams?.tab === "alertas" ? "cost_alerts" : "listings"}
     />
   );
 }

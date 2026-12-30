@@ -26,6 +26,7 @@ import {
   Package,
   Calculator,
   MessageSquare,
+  BellRing,
 } from "lucide-react";
 import {
   getCurrentUserProfileAndOrg,
@@ -45,6 +46,7 @@ function SidebarContent() {
   const [org, setOrg] = useState<OrganizationInfo | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [pricingEnabled, setPricingEnabled] = useState(false);
+  const [pendingCostAlerts, setPendingCostAlerts] = useState<number>(0);
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
@@ -67,6 +69,14 @@ function SidebarContent() {
             .then((r) => (r.ok ? r.json() : null))
             .then((json) => setPricingEnabled(shouldDisplayPricingInSidebar(json)))
             .catch(() => setPricingEnabled(false));
+          fetch("/api/pricing/cost-alerts?countOnly=true", { cache: "no-store" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((json) => {
+              if (typeof json?.pendingCount === "number") {
+                setPendingCostAlerts(json.pendingCount);
+              }
+            })
+            .catch(() => {});
         } else {
           setPricingEnabled(false);
         }
@@ -150,6 +160,12 @@ function SidebarContent() {
             href: "/precificacao",
             icon: Calculator,
             badge: "MC",
+          },
+          {
+            label: "Alertas de Custo",
+            href: "/precificacao?tab=alertas",
+            icon: BellRing,
+            badge: pendingCostAlerts > 0 ? String(pendingCostAlerts) : "NF",
           },
         ]
       : []),
@@ -394,6 +410,10 @@ function SidebarContent() {
             const isActive =
               item.href === "/vendas/gestao-diaria"
                 ? Boolean(pathname?.startsWith("/vendas"))
+                : item.href === "/precificacao?tab=alertas"
+                ? pathname === "/precificacao" && searchParams?.get("tab") === "alertas"
+                : item.href === "/precificacao"
+                ? pathname === "/precificacao" && searchParams?.get("tab") !== "alertas"
                 : pathname === item.href;
 
             return (

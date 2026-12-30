@@ -32,6 +32,7 @@ import {
   type PricingProfileRecordDto,
 } from "@/lib/pricing/pricing-client";
 import { CodeLinksDeParaTab } from "./CodeLinksDeParaTab";
+import { CostAlertsTab } from "./CostAlertsTab";
 import { ListingsAndSimulatorTab } from "./ListingsAndSimulatorTab";
 import { ListingSimulationDrawer } from "./ListingSimulationDrawer";
 import { ProfilesAndFormulasTab } from "./ProfilesAndFormulasTab";
@@ -39,15 +40,22 @@ import { ProfilesAndFormulasTab } from "./ProfilesAndFormulasTab";
 interface PrecificacaoWorkspaceProps {
   initialSettings: PricingOrgSettings;
   initialPermissions: PricingPermissionsDto;
+  initialTab?: PricingMainTab;
 }
 
-type PricingMainTab = "listings" | "profiles_formulas" | "code_links";
+type PricingMainTab =
+  | "listings"
+  | "cost_alerts"
+  | "profiles_formulas"
+  | "code_links";
 
 export function PrecificacaoWorkspace({
   initialSettings,
   initialPermissions,
+  initialTab = "listings",
 }: PrecificacaoWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<PricingMainTab>("listings");
+  const [activeTab, setActiveTab] = useState<PricingMainTab>(initialTab);
+  const [pendingCostAlertsCount, setPendingCostAlertsCount] = useState<number>(0);
 
   const [stores, setStores] = useState<StoreScopeAccount[]>([]);
   const { selectedStore, setSelectedStore } = useStoreScope(stores);
@@ -178,8 +186,29 @@ export function PrecificacaoWorkspace({
   );
 
   useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  const loadCostAlertsCount = useCallback(async () => {
+    try {
+      const res = await fetch("/api/pricing/cost-alerts?countOnly=true", {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (typeof json?.pendingCount === "number") {
+          setPendingCostAlertsCount(json.pendingCount);
+        }
+      }
+    } catch {
+      // Silencioso
+    }
+  }, []);
+
+  useEffect(() => {
     loadMetadata();
-  }, [loadMetadata]);
+    void loadCostAlertsCount();
+  }, [loadMetadata, loadCostAlertsCount]);
 
   useEffect(() => {
     loadListings(1, pagination.pageSize);
@@ -525,6 +554,24 @@ export function PrecificacaoWorkspace({
             <Link2 className="w-3.5 h-3.5" />
             <span>Vínculos de Código (De-Para Protheus / ML / Shopee)</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("cost_alerts")}
+            className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
+              activeTab === "cost_alerts"
+                ? "border-sky-600 text-sky-800"
+                : "border-transparent text-slate-500 hover:text-slate-900"
+            }`}
+          >
+            <BellRing className="w-3.5 h-3.5" />
+            <span>Alertas de Custo (Boletim de Entrada)</span>
+            {pendingCostAlertsCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold">
+                {pendingCostAlertsCount}
+              </span>
+            )}
+          </button>
         </div>
 
         {/* Conteúdo da Sub-Aba Ativa */}
@@ -568,6 +615,13 @@ export function PrecificacaoWorkspace({
           <CodeLinksDeParaTab
             permissions={initialPermissions}
             onLinksChanged={handleRefreshAll}
+          />
+        )}
+
+        {activeTab === "cost_alerts" && (
+          <CostAlertsTab
+            onPendingCountChange={setPendingCostAlertsCount}
+            onCostApproved={handleRefreshAll}
           />
         )}
       </main>
