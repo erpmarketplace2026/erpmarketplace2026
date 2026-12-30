@@ -102,12 +102,29 @@ export async function POST(request: NextRequest) {
 
     const mlJson = await mlRes.json().catch(() => null);
     if (!mlRes.ok) {
-      const mlMsg =
-        mlJson?.message ||
-        mlJson?.cause?.[0]?.message ||
-        `Mercado Livre recusou a resposta (HTTP ${mlRes.status}).`;
+      const causeText = Array.isArray(mlJson?.cause)
+        ? mlJson.cause
+            .map((c: any) => c?.message || c?.code)
+            .filter(Boolean)
+            .join("; ")
+        : "";
+      const rawMlMsg = [mlJson?.message, causeText, mlJson?.error]
+        .filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx)
+        .join(" — ");
+
+      const baseMsg = rawMlMsg
+        ? `Mercado Livre (HTTP ${mlRes.status}): ${rawMlMsg}`
+        : `Mercado Livre recusou a resposta (HTTP ${mlRes.status}).`;
+
+      const hint =
+        mlRes.status === 403
+          ? " Verifique no DevCenter do Mercado Livre se o escopo 'Escrita' (write) está ativo e desconecte/reconecte a loja em Configurações."
+          : mlRes.status === 400
+          ? " Verifique se a pergunta ainda está aberta ou se o texto contém algum link/contato bloqueado pelo Mercado Livre."
+          : "";
+
       return NextResponse.json(
-        { success: false, error: mlMsg },
+        { success: false, error: `${baseMsg}${hint}` },
         { status: mlRes.status >= 400 && mlRes.status < 500 ? mlRes.status : 502 }
       );
     }

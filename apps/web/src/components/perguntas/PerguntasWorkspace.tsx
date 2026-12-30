@@ -89,6 +89,7 @@ export function PerguntasWorkspace() {
 
   const [answerText, setAnswerText] = useState<string>("");
   const [sendingAnswer, setSendingAnswer] = useState<boolean>(false);
+  const [sendAnswerError, setSendAnswerError] = useState<string | null>(null);
   const [confirmSendMode, setConfirmSendMode] = useState<
     null | "send_only" | "send_and_save"
   >(null);
@@ -214,6 +215,7 @@ export function PerguntasWorkspace() {
   useEffect(() => {
     setAnswerText(activeQuestion?.answerText ?? "");
     setConfirmSendMode(null);
+    setSendAnswerError(null);
     if (!activeQuestion) {
       setMlCustomBuyerName("");
       return;
@@ -366,6 +368,7 @@ export function PerguntasWorkspace() {
 
     setSendingAnswer(true);
     setFeedback(null);
+    setSendAnswerError(null);
     try {
       const res = await apiSendMlAnswer({
         sellerId: activeQuestion.sellerId,
@@ -446,9 +449,13 @@ export function PerguntasWorkspace() {
       });
       setActiveIdx((prev) => Math.max(0, Math.min(prev, visibleMlQuestions.length - 2)));
     } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Erro ao enviar resposta ao ML.";
+      setSendAnswerError(msg);
+      setConfirmSendMode(null);
       setFeedback({
         type: "error",
-        message: err instanceof Error ? err.message : "Erro ao enviar resposta ao ML.",
+        message: msg,
       });
     } finally {
       setSendingAnswer(false);
@@ -1164,10 +1171,32 @@ export function PerguntasWorkspace() {
                       onChange={(e) => {
                         setAnswerText(e.target.value);
                         setConfirmSendMode(null);
+                        setSendAnswerError(null);
                       }}
                       placeholder="Escreva a resposta para o comprador ou clique em 'Montar Resposta de Frete' acima..."
                       className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600 disabled:bg-slate-50"
                     />
+
+                    {sendAnswerError && (
+                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 flex items-start justify-between gap-2 text-xs text-rose-900">
+                        <div className="flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                          <div className="space-y-0.5">
+                            <strong className="font-bold block">
+                              Não foi possível enviar a resposta ao Mercado Livre
+                            </strong>
+                            <span>{sendAnswerError}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSendAnswerError(null)}
+                          className="text-[11px] font-semibold underline shrink-0"
+                        >
+                          Fechar
+                        </button>
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-mono text-slate-500">
