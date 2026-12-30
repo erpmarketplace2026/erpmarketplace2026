@@ -50,6 +50,9 @@ export interface ProtheusTriageItemDto {
     code: string;
     sku: string;
     name: string;
+    custoAtual: number | null;
+    ipiAtual: number;
+    custoFinalAtual: number | null;
   } | null;
   updatedAt: string;
 }
@@ -495,24 +498,49 @@ export function CustosProtheusWorkspace() {
                 ) : (
                   items.map((row) => {
                     const isActing = actingId === row.id;
-                    const showCostDiff =
-                      row.alteracaoPendente &&
-                      row.custoAnterior !== null &&
-                      Math.abs(row.custoAtual - row.custoAnterior) > 0.0001;
-                    const showIpiDiff =
-                      row.alteracaoPendente &&
-                      row.ipiAnterior !== null &&
-                      Math.abs(row.ipiAtual - row.ipiAnterior) >= 0.01;
-                    const showFinalDiff =
-                      row.alteracaoPendente &&
-                      row.custoFinalAnterior !== null &&
-                      Math.abs(row.custoFinalAtual - row.custoFinalAnterior) >
-                        0.0001;
 
-                    const isUp =
-                      row.variacaoCustoPct !== null && row.variacaoCustoPct > 0;
-                    const isDown =
-                      row.variacaoCustoPct !== null && row.variacaoCustoPct < 0;
+                    // Se o produto já está cadastrado em Produtos ERP, compara o custo/IPI atual do ERP
+                    // contra o novo valor da NF do Protheus para conferência lado a lado!
+                    const hasErpBaseline =
+                      row.produtoErp != null && row.produtoErp.custoAtual != null;
+                    const refLabel = hasErpBaseline ? "ERP" : "Ant.";
+                    const refCost = hasErpBaseline
+                      ? row.produtoErp!.custoAtual
+                      : row.custoAnterior;
+                    const refIpi = hasErpBaseline
+                      ? row.produtoErp!.ipiAtual
+                      : row.ipiAnterior;
+                    const refFinal = hasErpBaseline
+                      ? row.produtoErp!.custoFinalAtual
+                      : row.custoFinalAnterior;
+
+                    const diffCostRs =
+                      refCost !== null ? row.custoAtual - refCost : null;
+                    const diffCostPct =
+                      hasErpBaseline
+                        ? refCost !== null && refCost > 0
+                          ? ((row.custoAtual - refCost) / refCost) * 100
+                          : null
+                        : row.variacaoCustoPct;
+
+                    const showCostDiff =
+                      refCost !== null &&
+                      (Math.abs(row.custoAtual - refCost) > 0.01 ||
+                        (diffCostPct !== null && Math.abs(diffCostPct) >= 0.5));
+                    const isSameAsErpCost =
+                      hasErpBaseline && !showCostDiff && refCost !== null;
+
+                    const showIpiDiff =
+                      refIpi !== null && Math.abs(row.ipiAtual - refIpi) >= 0.01;
+
+                    const diffFinalRs =
+                      refFinal !== null ? row.custoFinalAtual - refFinal : null;
+                    const showFinalDiff =
+                      refFinal !== null &&
+                      Math.abs(row.custoFinalAtual - refFinal) > 0.01;
+
+                    const isUp = diffCostPct !== null && diffCostPct > 0;
+                    const isDown = diffCostPct !== null && diffCostPct < 0;
 
                     return (
                       <tr
@@ -577,16 +605,19 @@ export function CustosProtheusWorkspace() {
                           {showCostDiff ? (
                             <div className="space-y-1">
                               <div className="inline-flex items-center gap-1 text-xs">
-                                <span className="text-slate-400 line-through">
-                                  {fmtBrl(row.custoAnterior)}
+                                <span className="text-[10px] font-sans font-semibold text-slate-400">
+                                  {refLabel}:
+                                </span>
+                                <span className="text-slate-500 line-through">
+                                  {fmtBrl(refCost)}
                                 </span>
                                 <ArrowRight className="w-3 h-3 text-slate-400" />
                                 <strong className="font-extrabold text-slate-950">
                                   {fmtBrl(row.custoAtual)}
                                 </strong>
                               </div>
-                              {row.variacaoCustoPct !== null && (
-                                <div>
+                              {diffCostPct !== null && (
+                                <div className="flex items-center justify-end gap-1">
                                   <span
                                     className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${
                                       isUp
@@ -603,31 +634,56 @@ export function CustosProtheusWorkspace() {
                                     )}
                                     <span>
                                       {isUp ? "+" : ""}
-                                      {fmtPct(row.variacaoCustoPct)}
+                                      {fmtPct(diffCostPct)}
                                     </span>
+                                    {diffCostRs !== null && (
+                                      <span className="opacity-85">
+                                        ({diffCostRs > 0 ? "+" : ""}
+                                        {fmtBrl(diffCostRs, 2)})
+                                      </span>
+                                    )}
                                   </span>
                                 </div>
                               )}
                             </div>
                           ) : (
-                            <strong className="text-xs font-bold text-slate-900">
-                              {fmtBrl(row.custoAtual)}
-                            </strong>
+                            <div className="space-y-0.5">
+                              <strong className="text-xs font-bold text-slate-900 block">
+                                {fmtBrl(row.custoAtual)}
+                              </strong>
+                              {isSameAsErpCost && (
+                                <span className="text-[10px] font-sans font-semibold text-emerald-700 block">
+                                  Igual ao ERP ({fmtBrl(refCost, 2)})
+                                </span>
+                              )}
+                            </div>
                           )}
                         </td>
 
                         {/* 3. IPI */}
                         <td className="px-3.5 py-3 align-top text-right whitespace-nowrap font-mono">
                           {showIpiDiff ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-950 text-[11px] font-bold">
-                              <span>{fmtPct(row.ipiAnterior)}</span>
-                              <ArrowRight className="w-3 h-3" />
-                              <span>{fmtPct(row.ipiAtual)}</span>
-                            </span>
+                            <div className="space-y-0.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-950 text-[11px] font-bold">
+                                <span className="text-[10px] font-sans opacity-75">
+                                  {refLabel}:
+                                </span>
+                                <span>{fmtPct(refIpi)}</span>
+                                <ArrowRight className="w-3 h-3" />
+                                <span>{fmtPct(row.ipiAtual)}</span>
+                              </span>
+                            </div>
                           ) : (
-                            <span className="text-xs font-semibold text-slate-700">
-                              {fmtPct(row.ipiAtual)}
-                            </span>
+                            <div className="space-y-0.5">
+                              <span className="text-xs font-semibold text-slate-700 block">
+                                {fmtPct(row.ipiAtual)}
+                              </span>
+                              {hasErpBaseline && (
+                                <span className="text-[10px] font-sans text-slate-400 block">
+                                  ERP: {fmtPct(refIpi)}
+                                </span>
+                              )}
+                            </div>
                           )}
                         </td>
 
@@ -638,14 +694,33 @@ export function CustosProtheusWorkspace() {
                               <div className="text-xs font-extrabold text-slate-950">
                                 {fmtBrl(row.custoFinalAtual)}
                               </div>
-                              <div className="text-[10px] text-slate-400">
-                                Ant: {fmtBrl(row.custoFinalAnterior)}
+                              <div className="text-[10px] text-slate-500">
+                                {refLabel}: {fmtBrl(refFinal)}
+                                {diffFinalRs !== null && (
+                                  <span
+                                    className={`ml-1 font-bold ${
+                                      diffFinalRs > 0
+                                        ? "text-rose-700"
+                                        : "text-emerald-700"
+                                    }`}
+                                  >
+                                    ({diffFinalRs > 0 ? "+" : ""}
+                                    {fmtBrl(diffFinalRs, 2)})
+                                  </span>
+                                )}
                               </div>
                             </div>
                           ) : (
-                            <strong className="text-xs font-extrabold text-slate-950">
-                              {fmtBrl(row.custoFinalAtual)}
-                            </strong>
+                            <div className="space-y-0.5">
+                              <strong className="text-xs font-extrabold text-slate-950 block">
+                                {fmtBrl(row.custoFinalAtual)}
+                              </strong>
+                              {hasErpBaseline && refFinal !== null && (
+                                <span className="text-[10px] font-sans text-emerald-700 block">
+                                  ERP: {fmtBrl(refFinal, 2)}
+                                </span>
+                              )}
+                            </div>
                           )}
                         </td>
 

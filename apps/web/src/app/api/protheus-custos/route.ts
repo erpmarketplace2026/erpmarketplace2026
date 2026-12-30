@@ -149,21 +149,69 @@ export async function GET(request: NextRequest) {
 
     const prodsById = new Map<
       string,
-      { id: string; code: string; sku: string; name: string }
+      {
+        id: string;
+        code: string;
+        sku: string;
+        name: string;
+        custoAtual: number | null;
+        ipiAtual: number;
+        custoFinalAtual: number | null;
+      }
     >();
     if (prodIds.length > 0) {
-      const { data: prods } = await admin
-        .from("erp_products")
-        .select("id, code, sku, name")
-        .eq("organization_id", orgId)
-        .in("id", prodIds);
+      const [prodsRes, costsRes] = await Promise.all([
+        admin
+          .from("erp_products")
+          .select("id, code, sku, name, manual_cost, total_cost")
+          .eq("organization_id", orgId)
+          .in("id", prodIds),
+        admin
+          .from("pricing_product_costs")
+          .select("product_id, cost_amount, ipi_pct_points")
+          .eq("organization_id", orgId)
+          .in("product_id", prodIds),
+      ]);
 
-      for (const p of prods ?? []) {
-        prodsById.set(String(p.id), {
-          id: String(p.id),
+      const costRowByProdId = new Map<
+        string,
+        { costAmount: number | null; ipiPct: number | null }
+      >();
+      for (const c of costsRes.data ?? []) {
+        costRowByProdId.set(String(c.product_id), {
+          costAmount: c.cost_amount != null ? Number(c.cost_amount) : null,
+          ipiPct: c.ipi_pct_points != null ? Number(c.ipi_pct_points) : null,
+        });
+      }
+
+      for (const p of prodsRes.data ?? []) {
+        const pid = String(p.id);
+        const costRec = costRowByProdId.get(pid);
+        const resolvedCost =
+          costRec?.costAmount != null && Number.isFinite(costRec.costAmount)
+            ? costRec.costAmount
+            : p.manual_cost != null && Number(p.manual_cost) > 0
+            ? Number(p.manual_cost)
+            : p.total_cost != null && Number(p.total_cost) > 0
+            ? Number(p.total_cost)
+            : null;
+        const resolvedIpi =
+          costRec?.ipiPct != null && Number.isFinite(costRec.ipiPct)
+            ? costRec.ipiPct
+            : 0;
+        const resolvedFinal =
+          resolvedCost != null
+            ? Math.round(resolvedCost * (1 + resolvedIpi / 100) * 10000) / 10000
+            : null;
+
+        prodsById.set(pid, {
+          id: pid,
           code: String(p.code || ""),
           sku: String(p.sku || ""),
           name: String(p.name || ""),
+          custoAtual: resolvedCost,
+          ipiAtual: resolvedIpi,
+          custoFinalAtual: resolvedFinal,
         });
       }
     }
