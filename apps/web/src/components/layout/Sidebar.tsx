@@ -26,7 +26,6 @@ import {
   Package,
   Calculator,
   MessageSquare,
-  BellRing,
 } from "lucide-react";
 import {
   getCurrentUserProfileAndOrg,
@@ -157,15 +156,9 @@ function SidebarContent() {
       ? [
           {
             label: "Precificação & Margem",
-            href: "/precificacao",
+            href: pendingCostAlerts > 0 ? "/precificacao?tab=alertas" : "/precificacao",
             icon: Calculator,
-            badge: "MC",
-          },
-          {
-            label: "Alertas de Custo",
-            href: "/precificacao?tab=alertas",
-            icon: BellRing,
-            badge: pendingCostAlerts > 0 ? String(pendingCostAlerts) : "NF",
+            badge: pendingCostAlerts > 0 ? `${pendingCostAlerts} NF` : "MC",
           },
         ]
       : []),
@@ -410,10 +403,8 @@ function SidebarContent() {
             const isActive =
               item.href === "/vendas/gestao-diaria"
                 ? Boolean(pathname?.startsWith("/vendas"))
-                : item.href === "/precificacao?tab=alertas"
-                ? pathname === "/precificacao" && searchParams?.get("tab") === "alertas"
-                : item.href === "/precificacao"
-                ? pathname === "/precificacao" && searchParams?.get("tab") !== "alertas"
+                : item.href.startsWith("/precificacao")
+                ? pathname === "/precificacao"
                 : pathname === item.href;
 
             return (
@@ -439,7 +430,9 @@ function SidebarContent() {
                 {!collapsed && item.badge && (
                   <span
                     className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
-                      isActive
+                      item.badge.endsWith(" NF")
+                        ? "bg-rose-600 text-white"
+                        : isActive
                         ? "bg-sky-800 text-white"
                         : item.badge === "ADM"
                         ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"

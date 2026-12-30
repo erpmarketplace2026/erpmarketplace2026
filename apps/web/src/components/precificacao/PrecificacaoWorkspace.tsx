@@ -277,8 +277,92 @@ export function PrecificacaoWorkspace({
       <Header platformName="Precificação & Margem de Contribuição" />
 
       <main className="flex-1 p-4 md:p-5 space-y-4 max-w-[1600px] w-full mx-auto">
-        {/* Barra Multi-Loja Global do ERP */}
-        <StoreScopeBar
+        {/* Navegação das Sub-Abas do Módulo (no topo para separar contexto de Anúncios vs Notas Fiscais / Fórmulas) */}
+        <div className="bg-white border border-slate-200 rounded-xl px-3 pt-2 flex flex-wrap items-center gap-1 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setActiveTab("listings")}
+            className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
+              activeTab === "listings"
+                ? "border-sky-600 text-sky-800"
+                : "border-transparent text-slate-500 hover:text-slate-900"
+            }`}
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>Anúncios &amp; Simulador Bidirecional</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("cost_alerts")}
+            className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
+              activeTab === "cost_alerts"
+                ? "border-sky-600 text-sky-800"
+                : "border-transparent text-slate-500 hover:text-slate-900"
+            }`}
+          >
+            <BellRing className="w-3.5 h-3.5" />
+            <span>Alertas de Custo (Boletim NF)</span>
+            {pendingCostAlertsCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold">
+                {pendingCostAlertsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("profiles_formulas")}
+            className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
+              activeTab === "profiles_formulas"
+                ? "border-sky-600 text-sky-800"
+                : "border-transparent text-slate-500 hover:text-slate-900"
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Perfis, Fórmulas AST &amp; Faixas ({profiles.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("code_links")}
+            className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
+              activeTab === "code_links"
+                ? "border-sky-600 text-sky-800"
+                : "border-transparent text-slate-500 hover:text-slate-900"
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>Vínculos de Código (De-Para Protheus / ML / Shopee)</span>
+          </button>
+        </div>
+
+        {/* Contexto exclusivo de Anúncios (Visão por Loja + Banner de Margem + 6 KPIs do Semáforo) */}
+        {activeTab === "listings" && (
+          <>
+            {/* Banner enxuto de Boletim de Entrada: aparece SOMENTE quando há NF nova pendente de aprovação */}
+            {pendingCostAlertsCount > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-950 shadow-2xs">
+                <div className="flex items-center gap-2">
+                  <BellRing className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    <strong>Boletim de Entrada (NF):</strong> você tem{" "}
+                    <strong>{pendingCostAlertsCount}</strong> alteração(ões) de custo/IPI
+                    aguardando aprovação antes de atualizar a precificação.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("cost_alerts")}
+                  className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold shrink-0"
+                >
+                  Revisar Custos ({pendingCostAlertsCount})
+                </button>
+              </div>
+            )}
+
+            {/* Barra Multi-Loja Global do ERP */}
+            <StoreScopeBar
           stores={stores}
           selectedStore={selectedStore}
           onSelectStore={(nextStore) => setSelectedStore(nextStore)}
@@ -513,66 +597,8 @@ export function PrecificacaoWorkspace({
             </strong>
           </button>
         </div>
-
-        {/* Navegação das 3 Sub-Abas do Módulo */}
-        <div className="bg-white border border-slate-200 rounded-xl px-3 pt-2 flex flex-wrap items-center gap-1 shadow-2xs">
-          <button
-            type="button"
-            onClick={() => setActiveTab("listings")}
-            className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
-              activeTab === "listings"
-                ? "border-sky-600 text-sky-800"
-                : "border-transparent text-slate-500 hover:text-slate-900"
-            }`}
-          >
-            <Calculator className="w-3.5 h-3.5" />
-            <span>Anúncios &amp; Simulador Bidirecional</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("profiles_formulas")}
-            className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
-              activeTab === "profiles_formulas"
-                ? "border-sky-600 text-sky-800"
-                : "border-transparent text-slate-500 hover:text-slate-900"
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>Perfis, Fórmulas AST &amp; Faixas ({profiles.length})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("code_links")}
-            className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
-              activeTab === "code_links"
-                ? "border-sky-600 text-sky-800"
-                : "border-transparent text-slate-500 hover:text-slate-900"
-            }`}
-          >
-            <Link2 className="w-3.5 h-3.5" />
-            <span>Vínculos de Código (De-Para Protheus / ML / Shopee)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("cost_alerts")}
-            className={`px-4 py-2 text-xs font-bold border-b-2 flex items-center gap-2 transition ${
-              activeTab === "cost_alerts"
-                ? "border-sky-600 text-sky-800"
-                : "border-transparent text-slate-500 hover:text-slate-900"
-            }`}
-          >
-            <BellRing className="w-3.5 h-3.5" />
-            <span>Alertas de Custo (Boletim de Entrada)</span>
-            {pendingCostAlertsCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold">
-                {pendingCostAlertsCount}
-              </span>
-            )}
-          </button>
-        </div>
+          </>
+        )}
 
         {/* Conteúdo da Sub-Aba Ativa */}
         {activeTab === "listings" && (
