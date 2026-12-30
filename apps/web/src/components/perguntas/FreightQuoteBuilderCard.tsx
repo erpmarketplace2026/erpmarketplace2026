@@ -74,6 +74,7 @@ interface FreightQuoteBuilderCardProps {
   channel?: "mercadolivre" | "shopee" | "manual";
   initialCep?: string | null;
   initialQuantity?: number | null;
+  initialQuantityUnit?: "module" | "kit" | null;
   buyerName?: string | null;
   buyerFirstName?: string | null;
   defaultProductLabel?: string;
@@ -96,6 +97,7 @@ export function FreightQuoteBuilderCard({
   channel = "mercadolivre",
   initialCep,
   initialQuantity,
+  initialQuantityUnit,
   buyerName,
   buyerFirstName,
   defaultProductLabel = "",
@@ -138,6 +140,7 @@ export function FreightQuoteBuilderCard({
   // Quantidade, Produto na resposta e Preço Unitário / Override de NF
   const initialResolvedQuote = resolveInitialFreightQuoteValues({
     questionQuantity: initialQuantity,
+    questionQuantityUnit: initialQuantityUnit,
     listingTitle: defaultProductLabel,
     listingPriceRs,
   });
@@ -287,6 +290,7 @@ export function FreightQuoteBuilderCard({
     const formatted = initialCep ? formatCep(initialCep) : "";
     const resolved = resolveInitialFreightQuoteValues({
       questionQuantity: initialQuantity,
+      questionQuantityUnit: initialQuantityUnit,
       listingTitle: defaultProductLabel,
       listingPriceRs,
     });
@@ -343,6 +347,7 @@ export function FreightQuoteBuilderCard({
   }, [
     initialCep,
     initialQuantity,
+    initialQuantityUnit,
     defaultProductLabel,
     listingPriceRs,
     questionId,

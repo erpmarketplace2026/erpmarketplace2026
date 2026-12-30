@@ -777,8 +777,16 @@ export function CustosProtheusWorkspace() {
                                   </button>
                                 )}
                               </>
+                            ) : hasErpBaseline && !showCostDiff && !showIpiDiff ? (
+                              <span
+                                title="O custo e o IPI da NF já estão iguais ao cadastro atual em Produtos ERP."
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>Já atualizado</span>
+                              </span>
                             ) : (
-                              row.alteracaoPendente && (
+                              (row.alteracaoPendente || showCostDiff || showIpiDiff) && (
                                 <>
                                   <button
                                     type="button"

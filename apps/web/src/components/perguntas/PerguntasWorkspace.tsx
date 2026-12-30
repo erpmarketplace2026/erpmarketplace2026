@@ -1075,6 +1075,9 @@ export function PerguntasWorkspace() {
                     channel="mercadolivre"
                     initialCep={activeQuestion.freightIntent.detectedCep}
                     initialQuantity={activeQuestion.freightIntent.detectedQuantity}
+                    initialQuantityUnit={
+                      activeQuestion.freightIntent.detectedQuantityUnit ?? null
+                    }
                     buyerName={effectiveMlSheetCustomerName}
                     buyerFirstName={effectiveMlFirstName}
                     defaultProductLabel={activeQuestion.item.title}

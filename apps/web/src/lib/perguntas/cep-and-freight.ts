@@ -9,6 +9,7 @@ export interface FreightIntentDetection {
   detectedCep: string | null; // 8 dígitos puros (ex: "78600086")
   formattedCep: string | null; // "78600-086"
   detectedQuantity: number | null;
+  detectedQuantityUnit?: "module" | "kit" | null;
   matchedKeywords: string[];
 }
 
@@ -150,14 +151,38 @@ export function extractCepFromQuestionText(text: string): string | null {
   return null;
 }
 
-export function extractRequestedQuantity(text: string): number | null {
+export function extractRequestedQuantityDetail(
+  text: string
+): { quantity: number; unit: "module" | "kit" } | null {
   if (!text) return null;
-  const match = text.match(
-    /\b(\d{1,3})\s*(?:unid(?:ades?)?|p[çc]s?|pe[çc]as?|placas?|pain[eé]is|painel|m[óo]dulos?|kits?|itens?|unidades?)\b/i
+
+  // 1. Prioriza quantidade explícita em módulos/placas/painéis/peças
+  // (ex.: "de 2 kits, ou seja, 4 módulos de 600W" -> 4 módulos, nunca multiplica duas vezes!)
+  const moduleMatch = text.match(
+    /\b(\d{1,3})\s*(?:placas?|pain[eé]is|painel|m[óo]dulos?|pe[çc]as?|p[çc]s?|unid(?:ades?)?|itens?)\b/i
   );
-  if (!match) return null;
-  const qty = Number(match[1]);
-  return Number.isInteger(qty) && qty > 0 && qty <= 999 ? qty : null;
+  if (moduleMatch) {
+    const qty = Number(moduleMatch[1]);
+    if (Number.isInteger(qty) && qty > 0 && qty <= 999) {
+      return { quantity: qty, unit: "module" };
+    }
+  }
+
+  // 2. Se pediu apenas em "kits" / "combos" / "conjuntos", sinaliza unidade "kit"
+  // para que o resolvedor multiplique pela quantidade de placas do anúncio (ex.: 2 kits × 2 placas = 4)
+  const kitMatch = text.match(/\b(\d{1,3})\s*(?:kits?|combos?|conjuntos?|lotes?)\b/i);
+  if (kitMatch) {
+    const qty = Number(kitMatch[1]);
+    if (Number.isInteger(qty) && qty > 0 && qty <= 999) {
+      return { quantity: qty, unit: "kit" };
+    }
+  }
+
+  return null;
+}
+
+export function extractRequestedQuantity(text: string): number | null {
+  return extractRequestedQuantityDetail(text)?.quantity ?? null;
 }
 
 /**
@@ -197,6 +222,7 @@ export function extractListingTitleQuantity(title?: string | null): number | nul
  */
 export function resolveInitialFreightQuoteValues(params: {
   questionQuantity?: number | null;
+  questionQuantityUnit?: "module" | "kit" | null;
   listingTitle?: string | null;
   listingPriceRs?: number | null;
 }): {
@@ -212,7 +238,20 @@ export function resolveInitialFreightQuoteValues(params: {
       ? params.questionQuantity
       : null;
 
-  const quantity = questionQty ?? titleQuantity ?? 1;
+  let quantity = 1;
+  if (questionQty !== null) {
+    if (
+      params.questionQuantityUnit === "kit" &&
+      titleQuantity !== null &&
+      titleQuantity > 1
+    ) {
+      quantity = Math.min(999, questionQty * titleQuantity);
+    } else {
+      quantity = questionQty;
+    }
+  } else if (titleQuantity !== null) {
+    quantity = titleQuantity;
+  }
 
   let unitPriceRs: number | null =
     params.listingPriceRs != null &&
@@ -234,6 +273,7 @@ export function resolveInitialFreightQuoteValues(params: {
 
 export function detectFreightIntent(text: string): FreightIntentDetection {
   const detectedCep = extractCepFromQuestionText(text);
+  const qtyDetail = extractRequestedQuantityDetail(text);
   const matchedKeywords: string[] = [];
 
   for (const kw of FREIGHT_KEYWORDS) {
@@ -248,7 +288,8 @@ export function detectFreightIntent(text: string): FreightIntentDetection {
     isFreightQuestion,
     detectedCep,
     formattedCep: detectedCep ? formatCep(detectedCep) : null,
-    detectedQuantity: extractRequestedQuantity(text),
+    detectedQuantity: qtyDetail?.quantity ?? null,
+    detectedQuantityUnit: qtyDetail?.unit ?? null,
     matchedKeywords,
   };
 }

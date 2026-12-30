@@ -303,4 +303,32 @@ test("Perguntas: detecta quantidade de placas no título do anúncio (Kit) sem d
   assert.equal(single.quantity, 1);
   assert.equal(single.titleQuantity, null);
   assert.equal(single.unitPriceRs, 832.99);
+
+  // Caso real: "de 2 kits, ou seja, 4 módulos de 600W" em anúncio de "02 Placas" -> 4 módulos (não multiplica 2x!)
+  const realExplicit = detectFreightIntent(
+    "Olá! Qual o valor do frete e o prazo de entrega para o CEP 64004-470 (Teresina/PI) de 2 kits, ou seja, 4 módulos de 600W?"
+  );
+  assert.equal(realExplicit.detectedQuantity, 4);
+  assert.equal(realExplicit.detectedQuantityUnit, "module");
+  const resolvedExplicit = resolveInitialFreightQuoteValues({
+    questionQuantity: realExplicit.detectedQuantity,
+    questionQuantityUnit: realExplicit.detectedQuantityUnit,
+    listingTitle: "02 Placas Energia Solar Módulo Painel Fotovoltaico 600w Cinza",
+    listingPriceRs: 1665.99,
+  });
+  assert.equal(resolvedExplicit.quantity, 4);
+  assert.equal(resolvedExplicit.unitPriceRs, 833);
+
+  // Caso de automação: cliente pede apenas "2 kits" em anúncio de "02 Placas" -> 2 × 2 = 4 peças!
+  const kitsOnly = detectFreightIntent("Qual o frete para CEP 64004-470 de 2 kits?");
+  assert.equal(kitsOnly.detectedQuantity, 2);
+  assert.equal(kitsOnly.detectedQuantityUnit, "kit");
+  const resolvedKits = resolveInitialFreightQuoteValues({
+    questionQuantity: kitsOnly.detectedQuantity,
+    questionQuantityUnit: kitsOnly.detectedQuantityUnit,
+    listingTitle: "02 Placas Energia Solar Módulo Painel Fotovoltaico 600w Cinza",
+    listingPriceRs: 1665.99,
+  });
+  assert.equal(resolvedKits.quantity, 4);
+  assert.equal(resolvedKits.unitPriceRs, 833);
 });
