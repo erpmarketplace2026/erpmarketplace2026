@@ -6,8 +6,10 @@ import {
   AlertTriangle,
   ArrowRight,
   Calculator,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   ExternalLink,
   FolderTree,
   Layers,
@@ -17,6 +19,7 @@ import {
   Search,
   Tag,
   X,
+  ZoomIn,
 } from "lucide-react";
 import type { PricingListingRowDto, SemaphoreColor } from "@/lib/pricing/pricing-repository";
 import {
@@ -91,10 +94,27 @@ export function ListingsAndSimulatorTab({
 }: ListingsAndSimulatorTabProps) {
   const [groupByFamily, setGroupByFamily] = useState<boolean>(true);
   const [refreshingKey, setRefreshingKey] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [zoomedImage, setZoomedImage] = useState<{
+    url: string;
+    title: string;
+  } | null>(null);
   const [rowFeedback, setRowFeedback] = useState<{
     type: "success" | "error";
     message: string;
   } | null>(null);
+
+  const handleCopyExternalId = async (externalId: string) => {
+    try {
+      await navigator.clipboard.writeText(externalId);
+      setCopiedId(externalId);
+      setTimeout(() => {
+        setCopiedId((curr) => (curr === externalId ? null : curr));
+      }, 1600);
+    } catch {
+      // Silencioso caso o navegador bloqueie clipboard
+    }
+  };
 
   const handleRefreshSingleMlListing = async (
     e: React.MouseEvent,
@@ -156,8 +176,7 @@ export function ListingsAndSimulatorTab({
     return (
       <tr
         key={row.canonicalListingKey}
-        onClick={() => onOpenListingSimulator(row)}
-        className={`border-b border-slate-200/80 hover:bg-sky-50/50 transition-colors cursor-pointer ${rowBorderAccent}`}
+        className={`border-b border-slate-200/80 hover:bg-sky-50/40 transition-colors ${rowBorderAccent}`}
       >
         {/* Canal & Loja */}
         <td className="px-3 py-2.5 align-top whitespace-nowrap">
@@ -179,14 +198,26 @@ export function ListingsAndSimulatorTab({
             <span className="text-[10px] text-slate-500 font-medium truncate max-w-[145px]">
               {row.storeName}
             </span>
-            <div className="flex items-center gap-1 text-[10px] font-mono text-slate-500">
-              <span>{row.externalItemId}</span>
+            <div className="flex items-center gap-1 text-[10px] font-mono text-slate-600">
+              <span className="select-text">{row.externalItemId}</span>
+              <button
+                type="button"
+                onClick={() => void handleCopyExternalId(row.externalItemId)}
+                title={`Copiar código ${row.externalItemId}`}
+                aria-label={`Copiar código ${row.externalItemId}`}
+                className="p-0.5 rounded text-slate-400 hover:text-sky-700 hover:bg-sky-50 transition-colors"
+              >
+                {copiedId === row.externalItemId ? (
+                  <Check className="w-3 h-3 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+              </button>
               {row.permalink && (
                 <a
                   href={row.permalink}
                   target="_blank"
                   rel="noreferrer"
-                  onClick={(e) => e.stopPropagation()}
                   className="text-sky-600 hover:text-sky-800"
                   title="Abrir anúncio no marketplace (somente visualização)"
                 >
@@ -198,16 +229,32 @@ export function ListingsAndSimulatorTab({
         </td>
 
         {/* Anúncio, SKU & Produto Interno */}
-        <td className="px-3 py-2.5 align-top min-w-[240px]">
+        <td className="px-3 py-2.5 align-top min-w-[260px]">
           <div className="flex items-start gap-2.5">
             {row.thumbnailUrl ? (
-              <img
-                src={row.thumbnailUrl}
-                alt={row.title}
-                className="w-9 h-9 rounded border border-slate-200 object-cover shrink-0 bg-slate-50"
-              />
+              <button
+                type="button"
+                onClick={() =>
+                  setZoomedImage({
+                    url: row.thumbnailUrl!,
+                    title: row.title,
+                  })
+                }
+                title="Clique para ampliar a foto do anúncio"
+                aria-label={`Ampliar foto de ${row.title}`}
+                className="group relative w-14 h-14 rounded-lg border border-slate-200 bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 hover:border-sky-400 hover:shadow-xs transition-all cursor-zoom-in"
+              >
+                <img
+                  src={row.thumbnailUrl}
+                  alt={row.title}
+                  className="w-full h-full object-contain transition-transform duration-150 group-hover:scale-110"
+                />
+                <span className="absolute bottom-0.5 right-0.5 p-0.5 rounded bg-slate-900/70 text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                  <ZoomIn className="w-2.5 h-2.5" />
+                </span>
+              </button>
             ) : (
-              <div className="w-9 h-9 rounded border border-slate-200 bg-slate-100 flex items-center justify-center text-[9px] font-bold text-slate-400 shrink-0">
+              <div className="w-14 h-14 rounded-lg border border-slate-200 bg-slate-100 flex items-center justify-center text-[9px] font-bold text-slate-400 shrink-0">
                 SEM
               </div>
             )}
@@ -799,6 +846,49 @@ export function ListingsAndSimulatorTab({
           </div>
         </div>
       </div>
+
+      {/* Modal leve de Zoom da Foto do Anúncio */}
+      {zoomedImage && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setZoomedImage(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Visualização ampliada da foto do anúncio"
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+              <span className="text-xs font-bold text-slate-800 truncate">
+                {zoomedImage.title}
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomedImage(null)}
+                aria-label="Fechar ampliação"
+                className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 bg-white flex items-center justify-center">
+              <img
+                src={zoomedImage.url.replace(/-I\.(\w+)$/i, "-O.$1")}
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  if (img.src !== zoomedImage.url) {
+                    img.src = zoomedImage.url;
+                  }
+                }}
+                alt={zoomedImage.title}
+                className="max-h-[360px] w-auto object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
