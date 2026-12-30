@@ -13,11 +13,13 @@ import {
   extractBuyerFirstName,
   extractCepFromQuestionText,
   extractDefaultQuoteProductLabel,
+  extractListingTitleQuantity,
   formatCustomerDisplayForSheet,
   formatStateUfFull,
   getGreetingByBrazilHour,
   interpolateQuickReplyTemplate,
   replaceGreetingBuyerFirstName,
+  resolveInitialFreightQuoteValues,
 } from "../cep-and-freight";
 
 test("Perguntas: detecta CEP em múltiplos formatos e intenção de frete (caso real da placa solar)", () => {
@@ -248,4 +250,56 @@ test("Perguntas: calcula métricas da Etapa 4 Translovato (cm/mm -> metros, × Q
   assert.equal(payload.cargo.totalWeightKg, 126);
   assert.equal(payload.cargo.volumes[0].quantity, 4);
   assert.equal(payload.cargo.volumes[0].heightM, 2.278);
+});
+
+test("Perguntas: detecta quantidade de placas no título do anúncio (Kit) sem duplicar o Valor da NF", () => {
+  assert.equal(
+    extractListingTitleQuantity(
+      "02 Placas Energia Solar Módulo Painel Fotovoltaico 600w Cinza"
+    ),
+    2
+  );
+  assert.equal(
+    extractListingTitleQuantity(
+      "03 Painel Módulo Placa Energia Solar Fotovoltaico 600w Cinza"
+    ),
+    3
+  );
+  assert.equal(
+    extractListingTitleQuantity("Kit com 4 Placas Solares 600W Monocristalino"),
+    4
+  );
+  assert.equal(
+    extractListingTitleQuantity("Placa Solar Fotovoltaica 600W Monocristalino"),
+    null
+  );
+
+  // Pergunta sem quantidade + título "02 Placas" (R$ 1.665,99) -> Qtd = 2, Unitário = R$ 833,00 (sem dobrar NF!)
+  const kit2 = resolveInitialFreightQuoteValues({
+    questionQuantity: null,
+    listingTitle: "02 Placas Energia Solar Módulo Painel Fotovoltaico 600w Cinza",
+    listingPriceRs: 1665.99,
+  });
+  assert.equal(kit2.quantity, 2);
+  assert.equal(kit2.titleQuantity, 2);
+  assert.equal(kit2.unitPriceRs, 833);
+
+  // Se o comprador pedir quantidade explícita na pergunta (ex: 5 placas), a pergunta tem prioridade
+  const overrideByQuestion = resolveInitialFreightQuoteValues({
+    questionQuantity: 5,
+    listingTitle: "02 Placas Energia Solar Módulo Painel Fotovoltaico 600w Cinza",
+    listingPriceRs: 1665.99,
+  });
+  assert.equal(overrideByQuestion.quantity, 5);
+  assert.equal(overrideByQuestion.unitPriceRs, 833);
+
+  // Anúncio unitário sem número no título -> Qtd = 1 e preço integral
+  const single = resolveInitialFreightQuoteValues({
+    questionQuantity: null,
+    listingTitle: "Placa Solar Fotovoltaica 600W Monocristalino",
+    listingPriceRs: 832.99,
+  });
+  assert.equal(single.quantity, 1);
+  assert.equal(single.titleQuantity, null);
+  assert.equal(single.unitPriceRs, 832.99);
 });

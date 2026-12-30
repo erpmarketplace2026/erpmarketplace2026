@@ -33,6 +33,7 @@ import {
   formatStateUfFull,
   normalizeModuleQuantity,
   parsePtBrMoney,
+  resolveInitialFreightQuoteValues,
   type CepAddressInfo,
   type DimensionUnitInput,
 } from "@/lib/perguntas/cep-and-freight";
@@ -134,15 +135,20 @@ export function FreightQuoteBuilderCard({
   );
 
   // Quantidade, Produto na resposta e Preço Unitário / Override de NF
+  const initialResolvedQuote = resolveInitialFreightQuoteValues({
+    questionQuantity: initialQuantity,
+    listingTitle: defaultProductLabel,
+    listingPriceRs,
+  });
   const [quantityInput, setQuantityInput] = useState<string>(
-    String(normalizeModuleQuantity(initialQuantity))
+    String(normalizeModuleQuantity(initialResolvedQuote.quantity))
   );
   const [productLabel, setProductLabel] = useState<string>(
     extractDefaultQuoteProductLabel(defaultProductLabel)
   );
   const [unitPriceInput, setUnitPriceInput] = useState<string>(
-    listingPriceRs != null && listingPriceRs > 0
-      ? formatCurrencyValuePtBr(listingPriceRs)
+    initialResolvedQuote.unitPriceRs != null && initialResolvedQuote.unitPriceRs > 0
+      ? formatCurrencyValuePtBr(initialResolvedQuote.unitPriceRs)
       : ""
   );
   // Se preenchido manualmente, sobrescreve (Unitário × Qtd) — útil quando o anúncio já é Kit
@@ -278,12 +284,17 @@ export function FreightQuoteBuilderCard({
   // Reset ao trocar de pergunta
   useEffect(() => {
     const formatted = initialCep ? formatCep(initialCep) : "";
+    const resolved = resolveInitialFreightQuoteValues({
+      questionQuantity: initialQuantity,
+      listingTitle: defaultProductLabel,
+      listingPriceRs,
+    });
     setCepInput(formatted);
-    setQuantityInput(String(normalizeModuleQuantity(initialQuantity)));
+    setQuantityInput(String(normalizeModuleQuantity(resolved.quantity)));
     setProductLabel(extractDefaultQuoteProductLabel(defaultProductLabel));
     setUnitPriceInput(
-      listingPriceRs != null && listingPriceRs > 0
-        ? formatCurrencyValuePtBr(listingPriceRs)
+      resolved.unitPriceRs != null && resolved.unitPriceRs > 0
+        ? formatCurrencyValuePtBr(resolved.unitPriceRs)
         : ""
     );
     setInvoiceOverrideInput("");

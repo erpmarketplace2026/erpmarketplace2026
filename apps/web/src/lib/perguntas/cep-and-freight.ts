@@ -153,11 +153,83 @@ export function extractCepFromQuestionText(text: string): string | null {
 export function extractRequestedQuantity(text: string): number | null {
   if (!text) return null;
   const match = text.match(
-    /\b(\d{1,3})\s*(?:unid(?:ades?)?|p[çc]s?|pe[çc]as?|placas?|m[óo]dulos?|kits?|itens?|unidades?)\b/i
+    /\b(\d{1,3})\s*(?:unid(?:ades?)?|p[çc]s?|pe[çc]as?|placas?|pain[eé]is|painel|m[óo]dulos?|kits?|itens?|unidades?)\b/i
   );
   if (!match) return null;
   const qty = Number(match[1]);
   return Number.isInteger(qty) && qty > 0 && qty <= 999 ? qty : null;
+}
+
+/**
+ * Extrai a quantidade de placas/módulos/painéis declarada no título do anúncio
+ * (ex: "02 Placas Energia Solar...", "03 Painel Módulo...", "Kit com 4 Placas 600W", "2x Placa Solar"),
+ * sem confundir com potência (600W), voltagem (220V) ou frequência (433MHz).
+ */
+export function extractListingTitleQuantity(title?: string | null): number | null {
+  if (!title) return null;
+  const clean = title.trim();
+  if (!clean) return null;
+
+  const patterns: RegExp[] = [
+    // "02 Placas ...", "03 Painel ...", "4 Painéis ...", "10 Módulos ..."
+    /(?:^|\b(?:kit|pack|combo|conjunto|lote)\s+(?:com\s+|c\/\s*)?|\b)(\d{1,2})\s*(?:x\s*)?(?:placas?|pain[eé]is|painel|m[óo]dulos?|unid(?:ades?)?|pe[çc]as?|p[çc]s?)\b/i,
+    // "2x Placa ...", "04 x Módulo ..."
+    /\b(\d{1,2})\s*x\s*(?:placa|painel|m[óo]dulo|solar|fotovoltaic)/i,
+  ];
+
+  for (const regex of patterns) {
+    const m = clean.match(regex);
+    if (!m) continue;
+    const qty = Number(m[1]);
+    if (Number.isInteger(qty) && qty >= 1 && qty <= 99) {
+      return qty;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Resolve a quantidade inicial e o preço unitário por módulo para a cotação de frete:
+ * - Prioriza a quantidade mencionada na pergunta; se não houver, usa a quantidade do título do anúncio (ex: "02 Placas").
+ * - Se o título já for um kit com mais de 1 placa (ex: "02 Placas" por R$ 1.665,99), divide o preço do anúncio
+ *   pela quantidade do kit para que (Preço Unit. × Qtd) não duplique o Valor da NF!
+ */
+export function resolveInitialFreightQuoteValues(params: {
+  questionQuantity?: number | null;
+  listingTitle?: string | null;
+  listingPriceRs?: number | null;
+}): {
+  quantity: number;
+  titleQuantity: number | null;
+  unitPriceRs: number | null;
+} {
+  const titleQuantity = extractListingTitleQuantity(params.listingTitle);
+  const questionQty =
+    params.questionQuantity != null &&
+    Number.isInteger(params.questionQuantity) &&
+    params.questionQuantity > 0
+      ? params.questionQuantity
+      : null;
+
+  const quantity = questionQty ?? titleQuantity ?? 1;
+
+  let unitPriceRs: number | null =
+    params.listingPriceRs != null &&
+    Number.isFinite(params.listingPriceRs) &&
+    params.listingPriceRs > 0
+      ? params.listingPriceRs
+      : null;
+
+  if (unitPriceRs !== null && titleQuantity && titleQuantity > 1) {
+    unitPriceRs = Math.round((unitPriceRs / titleQuantity) * 100) / 100;
+  }
+
+  return {
+    quantity,
+    titleQuantity,
+    unitPriceRs,
+  };
 }
 
 export function detectFreightIntent(text: string): FreightIntentDetection {
