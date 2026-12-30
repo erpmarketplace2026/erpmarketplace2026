@@ -53,6 +53,27 @@ type ChannelTab = "mercadolivre" | "shopee" | "planilha";
 
 const CUSTOM_TEMPLATES_STORAGE_KEY = "erp_perguntas_custom_templates_v1";
 const KNOWN_BUYER_NAMES_STORAGE_KEY = "erp_perguntas_known_buyer_names_v1";
+const RECENTLY_ANSWERED_ML_STORAGE_KEY = "erp_perguntas_recently_answered_ml_v1";
+const RECENTLY_ANSWERED_TTL_MS = 10 * 60 * 1000;
+
+function loadRecentlyAnsweredMlIds(): Record<string, number> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(RECENTLY_ANSWERED_ML_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    const now = Date.now();
+    const fresh: Record<string, number> = {};
+    for (const [id, ts] of Object.entries(parsed)) {
+      if (typeof ts === "number" && now - ts < RECENTLY_ANSWERED_TTL_MS) {
+        fresh[id] = ts;
+      }
+    }
+    return fresh;
+  } catch {
+    return {};
+  }
+}
 
 function formatBRL(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";
@@ -90,6 +111,9 @@ export function PerguntasWorkspace() {
   const [answerText, setAnswerText] = useState<string>("");
   const [sendingAnswer, setSendingAnswer] = useState<boolean>(false);
   const [sendAnswerError, setSendAnswerError] = useState<string | null>(null);
+  const [recentlyAnsweredMl, setRecentlyAnsweredMl] = useState<
+    Record<string, number>
+  >(() => loadRecentlyAnsweredMlIds());
   const [confirmSendMode, setConfirmSendMode] = useState<
     null | "send_only" | "send_and_save"
   >(null);
@@ -192,11 +216,33 @@ export function PerguntasWorkspace() {
     }
   }, [channel, shopeeData, shopeeLoading, loadShopeeQuestions]);
 
+  const liveUnansweredBase = useMemo(() => {
+    const rawList = mlData?.questions ?? [];
+    if (mlStatusFilter !== "UNANSWERED") return rawList;
+    return rawList.filter((q) => !recentlyAnsweredMl[String(q.id)]);
+  }, [mlData?.questions, mlStatusFilter, recentlyAnsweredMl]);
+
   const visibleMlQuestions = useMemo(() => {
-    const list = mlData?.questions ?? [];
-    if (!onlyFreightFilter) return list;
-    return list.filter((q) => q.freightIntent.isFreightQuestion);
-  }, [mlData?.questions, onlyFreightFilter]);
+    if (!onlyFreightFilter) return liveUnansweredBase;
+    return liveUnansweredBase.filter((q) => q.freightIntent.isFreightQuestion);
+  }, [liveUnansweredBase, onlyFreightFilter]);
+
+  const liveSummary = useMemo(() => {
+    const hiddenByRecent =
+      mlStatusFilter === "UNANSWERED"
+        ? (mlData?.questions ?? []).length - liveUnansweredBase.length
+        : 0;
+    return {
+      totalUnanswered: Math.max(
+        0,
+        (mlData?.summary.totalUnanswered ?? 0) - hiddenByRecent
+      ),
+      totalFreightQuestions: liveUnansweredBase.filter(
+        (q) => q.freightIntent.isFreightQuestion
+      ).length,
+      totalOverdue: liveUnansweredBase.filter((q) => q.isOverdue).length,
+    };
+  }, [mlData, mlStatusFilter, liveUnansweredBase]);
 
   const activeQuestion: MlQuestionDto | null =
     visibleMlQuestions[activeIdx] ?? visibleMlQuestions[0] ?? null;
@@ -429,20 +475,43 @@ export function PerguntasWorkspace() {
         }
       }
 
+      const answeredIdStr = String(activeQuestion.id);
+
       setFeedback({ type: "success", message: `${res.message}${sheetNote}` });
       setConfirmSendMode(null);
+      setSendAnswerError(null);
       setAnswerText("");
 
-      // Remove a pergunta respondida da fila local imediatamente sem gastar CPU extra
+      // Marca como respondida localmente (evita reaparecer por cache de alguns segundos da API do ML)
+      setRecentlyAnsweredMl((prev) => {
+        const next = { ...prev, [answeredIdStr]: Date.now() };
+        try {
+          window.sessionStorage.setItem(
+            RECENTLY_ANSWERED_ML_STORAGE_KEY,
+            JSON.stringify(next)
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+
+      // Remove a pergunta respondida da fila local imediatamente e atualiza todos os contadores
       setMlData((prev) => {
         if (!prev) return prev;
-        const remaining = prev.questions.filter((q) => q.id !== activeQuestion.id);
+        const remaining = prev.questions.filter(
+          (q) => String(q.id) !== answeredIdStr
+        );
         return {
           ...prev,
           questions: remaining,
           summary: {
             ...prev.summary,
             totalUnanswered: Math.max(0, prev.summary.totalUnanswered - 1),
+            totalFreightQuestions: remaining.filter(
+              (q) => q.freightIntent.isFreightQuestion
+            ).length,
+            totalOverdue: remaining.filter((q) => q.isOverdue).length,
             totalLoaded: remaining.length,
           },
         };
@@ -621,7 +690,7 @@ export function PerguntasWorkspace() {
                         : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
-                    Sem Resposta ({mlData?.summary.totalUnanswered ?? 0})
+                    Sem Resposta ({liveSummary.totalUnanswered})
                   </button>
                   <button
                     type="button"
@@ -648,7 +717,7 @@ export function PerguntasWorkspace() {
                   />
                   <Truck className="w-3.5 h-3.5" />
                   <span>
-                    Só Frete / CEP ({mlData?.summary.totalFreightQuestions ?? 0})
+                    Só Frete / CEP ({liveSummary.totalFreightQuestions})
                   </span>
                 </label>
 
@@ -769,10 +838,10 @@ export function PerguntasWorkspace() {
                         {visibleMlQuestions.length}
                       </span>
                     </div>
-                    {(mlData?.summary.totalOverdue ?? 0) > 0 &&
+                    {liveSummary.totalOverdue > 0 &&
                       mlStatusFilter === "UNANSWERED" && (
                         <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
-                          {mlData?.summary.totalOverdue} atrasadas
+                          {liveSummary.totalOverdue} atrasadas
                         </span>
                       )}
                   </div>
