@@ -1811,8 +1811,23 @@ export interface PricingListingRowDto {
   ipiUpdatedAt: string | null;
   hasProtheusDivergence: boolean;
 
+  targetMarginAlert: ListingTargetMarginAlertDto;
+
   semaphore: SemaphoreColor;
   calculation: ForwardCalculationResult;
+}
+
+export type ListingTargetMarginStatus =
+  | "none"
+  | "on_target"
+  | "below_target"
+  | "above_target";
+
+export interface ListingTargetMarginAlertDto {
+  targetMarginPctPoints: string | null;
+  targetMarginHighDeltaPct: string;
+  status: ListingTargetMarginStatus;
+  diffPctPoints: string | null;
 }
 
 export interface ListPricingListingsQuery {
@@ -1821,9 +1836,85 @@ export interface ListPricingListingsQuery {
   store?: string;
   platform?: "all" | "mercadolivre" | "shopee";
   q?: string;
+  sku?: string;
   semaphore?: "all" | SemaphoreColor;
+  marginAlert?: "all" | "below_target" | "above_target" | "any_alert";
   onlyPending?: boolean;
   profileId?: string;
+}
+
+export function evaluateListingTargetMarginAlert(params: {
+  targetMarginPctPoints: string | number | null | undefined;
+  targetMarginHighDeltaPct?: string | number | null | undefined;
+  calc: ForwardCalculationResult;
+}): ListingTargetMarginAlertDto {
+  const highDeltaRaw =
+    params.targetMarginHighDeltaPct !== null &&
+    params.targetMarginHighDeltaPct !== undefined
+      ? Number(params.targetMarginHighDeltaPct)
+      : 5;
+  const highDelta =
+    Number.isFinite(highDeltaRaw) && highDeltaRaw >= 0.5 ? highDeltaRaw : 5;
+
+  if (
+    params.targetMarginPctPoints === null ||
+    params.targetMarginPctPoints === undefined ||
+    String(params.targetMarginPctPoints).trim() === ""
+  ) {
+    return {
+      targetMarginPctPoints: null,
+      targetMarginHighDeltaPct: highDelta.toFixed(2),
+      status: "none",
+      diffPctPoints: null,
+    };
+  }
+
+  const targetNum = Number(params.targetMarginPctPoints);
+  if (!Number.isFinite(targetNum) || targetNum < 0) {
+    return {
+      targetMarginPctPoints: null,
+      targetMarginHighDeltaPct: highDelta.toFixed(2),
+      status: "none",
+      diffPctPoints: null,
+    };
+  }
+
+  if (
+    params.calc.status !== "ok" ||
+    params.calc.marginPctOnNetRevenue === null
+  ) {
+    return {
+      targetMarginPctPoints: targetNum.toFixed(2),
+      targetMarginHighDeltaPct: highDelta.toFixed(2),
+      status: "none",
+      diffPctPoints: null,
+    };
+  }
+
+  const currentMargin = Number(params.calc.marginPctOnNetRevenue);
+  if (!Number.isFinite(currentMargin)) {
+    return {
+      targetMarginPctPoints: targetNum.toFixed(2),
+      targetMarginHighDeltaPct: highDelta.toFixed(2),
+      status: "none",
+      diffPctPoints: null,
+    };
+  }
+
+  const diff = currentMargin - targetNum;
+  let status: ListingTargetMarginStatus = "on_target";
+  if (params.calc.isLoss || diff < -0.05) {
+    status = "below_target";
+  } else if (diff >= highDelta - 0.001) {
+    status = "above_target";
+  }
+
+  return {
+    targetMarginPctPoints: targetNum.toFixed(2),
+    targetMarginHighDeltaPct: highDelta.toFixed(2),
+    status,
+    diffPctPoints: diff.toFixed(2),
+  };
 }
 
 function classifySemaphore(
@@ -2392,6 +2483,12 @@ export async function listOrganizationPricingListings(params: {
       continue;
     }
 
+    if (query.sku && query.sku.trim() !== "") {
+      const skuNeedle = query.sku.trim().toLowerCase();
+      const listingSku = (payload.sku || "").trim().toLowerCase();
+      if (!listingSku || !listingSku.includes(skuNeedle)) continue;
+    }
+
     if (query.q && query.q.trim() !== "") {
       const needle = query.q.trim().toLowerCase();
       const hay = `${payload.title} ${payload.externalItemId} ${payload.sku || ""}`.toLowerCase();
@@ -2632,12 +2729,38 @@ export async function listOrganizationPricingListings(params: {
     });
 
     const semaphore = classifySemaphore(calc, settings);
+    const targetMarginAlert = evaluateListingTargetMarginAlert({
+      targetMarginPctPoints: override?.target_margin_pct_points ?? null,
+      targetMarginHighDeltaPct: override?.target_margin_high_delta_pct ?? 5,
+      calc,
+    });
 
     if (query.onlyPending && semaphore !== "pending" && !identity.variationPendingSync) {
       continue;
     }
     if (query.semaphore && query.semaphore !== "all" && semaphore !== query.semaphore) {
       continue;
+    }
+    if (query.marginAlert && query.marginAlert !== "all") {
+      if (
+        query.marginAlert === "below_target" &&
+        targetMarginAlert.status !== "below_target"
+      ) {
+        continue;
+      }
+      if (
+        query.marginAlert === "above_target" &&
+        targetMarginAlert.status !== "above_target"
+      ) {
+        continue;
+      }
+      if (
+        query.marginAlert === "any_alert" &&
+        targetMarginAlert.status !== "below_target" &&
+        targetMarginAlert.status !== "above_target"
+      ) {
+        continue;
+      }
     }
 
     enrichedRows.push({
@@ -2682,6 +2805,7 @@ export async function listOrganizationPricingListings(params: {
       ipiOrigin: skuCost.ipiOrigin ?? null,
       ipiUpdatedAt: skuCost.ipiUpdatedAt ?? null,
       hasProtheusDivergence: Boolean(skuCost.hasProtheusDivergence),
+      targetMarginAlert,
       semaphore,
       calculation: calc,
     });
@@ -2696,6 +2820,12 @@ export async function listOrganizationPricingListings(params: {
     loss: enrichedRows.filter((r) => r.semaphore === "loss").length,
     pending: enrichedRows.filter((r) => r.semaphore === "pending").length,
     variationPendingCount: enrichedRows.filter((r) => r.variationPendingSync).length,
+    belowTargetCount: enrichedRows.filter(
+      (r) => r.targetMarginAlert.status === "below_target"
+    ).length,
+    aboveTargetCount: enrichedRows.filter(
+      (r) => r.targetMarginAlert.status === "above_target"
+    ).length,
   };
 
   // Paginação server-side determinística
@@ -2715,6 +2845,70 @@ export async function listOrganizationPricingListings(params: {
     },
     summary,
     accounts: ctx.accounts,
+  };
+}
+
+// ============================================================================
+// 5.1 META DE MARGEM POR ANÚNCIO (ALERTA BAIXO & MUITO ALTO)
+// ============================================================================
+
+export async function saveListingTargetMargin(params: {
+  db: PricingDbClient;
+  tenant: PricingTenantAuthContext;
+  canonicalListingKey: string;
+  platform: "mercadolivre" | "shopee";
+  sellerId: string;
+  externalItemId: string;
+  externalVariationId?: string;
+  targetMarginPctPoints: string | null;
+  targetMarginHighDeltaPct: string;
+}): Promise<{
+  targetMarginPctPoints: string | null;
+  targetMarginHighDeltaPct: string;
+}> {
+  const { db, tenant } = params;
+  const nowIso = new Date().toISOString();
+
+  const { error } = await db.from("pricing_listing_overrides").upsert(
+    {
+      organization_id: tenant.organizationId,
+      canonical_listing_key: params.canonicalListingKey,
+      platform: params.platform,
+      seller_id: params.sellerId,
+      external_item_id: params.externalItemId,
+      external_variation_id: params.externalVariationId || "root",
+      target_margin_pct_points: params.targetMarginPctPoints,
+      target_margin_high_delta_pct: params.targetMarginHighDeltaPct,
+      updated_by: tenant.userId,
+      updated_at: nowIso,
+    },
+    { onConflict: "organization_id,canonical_listing_key" }
+  );
+
+  if (error) {
+    const code = String((error as any)?.code || "");
+    const msg = String((error as any)?.message || "");
+    if (
+      code === "42703" ||
+      code === "PGRST204" ||
+      msg.toLowerCase().includes("target_margin_pct_points")
+    ) {
+      throw new PricingApiError(
+        503,
+        "TARGET_MARGIN_MIGRATION_PENDING",
+        "Colunas de Meta de Margem ainda não foram aplicadas no Supabase. Execute a migration 20261230160000_add_listing_target_margin_alerts.sql no SQL Editor."
+      );
+    }
+    throw new PricingApiError(
+      500,
+      "SAVE_TARGET_MARGIN_FAILED",
+      `Erro ao salvar meta de margem do anúncio: ${msg}`
+    );
+  }
+
+  return {
+    targetMarginPctPoints: params.targetMarginPctPoints,
+    targetMarginHighDeltaPct: params.targetMarginHighDeltaPct,
   };
 }
 
@@ -2743,6 +2937,7 @@ export async function runAndOptionallySaveSimulation(params: {
   ipiPctPoints: string;
   ipiOrigin?: MarketplaceFeeInputs["commissionOrigin"];
   marketplace: MarketplaceFeeInputs;
+  useExactMarketplaceInputs?: boolean;
   saveSnapshot?: boolean;
   persistSelectedProfileOnListing?: boolean;
   notes?: string | null;
@@ -2809,6 +3004,12 @@ export async function runAndOptionallySaveSimulation(params: {
       forwardToPersist = fwd;
     }
   } else {
+    const shouldUseLocalFeeRuleSet =
+      !params.useExactMarketplaceInputs &&
+      params.marketplace.shippingOrigin !== "ml_live_quote_readonly" &&
+      params.marketplace.shippingOrigin !== "manual" &&
+      params.marketplace.shippingOrigin !== "simulation_override";
+
     const rev = calculateMarginToPrice({
       profile: profileDef,
       customFormula: formulaDef,
@@ -2816,7 +3017,7 @@ export async function runAndOptionallySaveSimulation(params: {
       skuCost,
       marketplace: params.marketplace,
       currentListingPriceRs: params.currentListingPriceRs ?? null,
-      feeRuleSet,
+      feeRuleSet: shouldUseLocalFeeRuleSet ? feeRuleSet : null,
       psychologicalRounding:
         params.psychologicalRounding ?? settings.default_rounding_mode,
       staleThresholdHours: settings.stale_sync_threshold_hours,

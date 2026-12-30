@@ -404,6 +404,8 @@ export async function apiListPricingListings(query: ListPricingListingsQuery): P
     loss: number;
     pending: number;
     variationPendingCount: number;
+    belowTargetCount?: number;
+    aboveTargetCount?: number;
   };
   accounts: Array<{
     id: string;
@@ -419,7 +421,11 @@ export async function apiListPricingListings(query: ListPricingListingsQuery): P
   if (query.store) sp.set("store", query.store);
   if (query.platform) sp.set("platform", query.platform);
   if (query.q) sp.set("q", query.q);
+  if (query.sku) sp.set("sku", query.sku);
   if (query.semaphore) sp.set("semaphore", query.semaphore);
+  if (query.marginAlert && query.marginAlert !== "all") {
+    sp.set("marginAlert", query.marginAlert);
+  }
   if (query.onlyPending) sp.set("onlyPending", "true");
   if (query.profileId) sp.set("profileId", query.profileId);
 
@@ -435,6 +441,27 @@ export async function apiRunPricingSimulation(payload: Record<string, unknown>):
   savedSimulationId: string | null;
 }> {
   const res = await fetch("/api/pricing/listings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseApiJson(res);
+}
+
+export async function apiSaveListingTargetMargin(payload: {
+  canonicalListingKey: string;
+  platform: "mercadolivre" | "shopee";
+  sellerId: string;
+  externalItemId: string;
+  externalVariationId?: string;
+  targetMarginPctPoints: string | null;
+  targetMarginHighDeltaPct?: string;
+}): Promise<{
+  targetMarginPctPoints: string | null;
+  targetMarginHighDeltaPct: string;
+  message: string;
+}> {
+  const res = await fetch("/api/pricing/listings/target-margin", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Search,
   Tag,
+  X,
 } from "lucide-react";
 import type { PricingListingRowDto, SemaphoreColor } from "@/lib/pricing/pricing-repository";
 import {
@@ -44,13 +45,17 @@ interface ListingsAndSimulatorTabProps {
   staleThresholdHours: number;
   platformFilter: "all" | "mercadolivre" | "shopee";
   semaphoreFilter: "all" | SemaphoreColor;
+  marginAlertFilter: "all" | "below_target" | "above_target" | "any_alert";
   onlyPending: boolean;
   profileFilter: string;
+  skuQuery: string;
   searchQuery: string;
   onChangePlatform: (v: "all" | "mercadolivre" | "shopee") => void;
   onChangeSemaphore: (v: "all" | SemaphoreColor) => void;
+  onChangeMarginAlert: (v: "all" | "below_target" | "above_target" | "any_alert") => void;
   onChangeOnlyPending: (v: boolean) => void;
   onChangeProfileFilter: (v: string) => void;
+  onChangeSkuQuery: (v: string) => void;
   onChangeSearch: (v: string) => void;
   onChangePage: (page: number) => void;
   onChangePageSize: (size: number) => void;
@@ -67,13 +72,17 @@ export function ListingsAndSimulatorTab({
   staleThresholdHours,
   platformFilter,
   semaphoreFilter,
+  marginAlertFilter,
   onlyPending,
   profileFilter,
+  skuQuery,
   searchQuery,
   onChangePlatform,
   onChangeSemaphore,
+  onChangeMarginAlert,
   onChangeOnlyPending,
   onChangeProfileFilter,
+  onChangeSkuQuery,
   onChangeSearch,
   onChangePage,
   onChangePageSize,
@@ -134,14 +143,21 @@ export function ListingsAndSimulatorTab({
     const isMl = row.platform === "mercadolivre";
     const stale = isSyncStale(row.lastSyncedAt, staleThresholdHours);
     const calc = row.calculation;
+    const tAlert = row.targetMarginAlert;
+    const rowBorderAccent =
+      tAlert?.status === "below_target"
+        ? "border-l-4 border-l-rose-500 bg-rose-50/20"
+        : tAlert?.status === "above_target"
+        ? "border-l-4 border-l-amber-500 bg-amber-50/20"
+        : isChildInGroup
+        ? "bg-white"
+        : "bg-white";
 
     return (
       <tr
         key={row.canonicalListingKey}
         onClick={() => onOpenListingSimulator(row)}
-        className={`border-b border-slate-200/80 hover:bg-sky-50/50 transition-colors cursor-pointer ${
-          isChildInGroup ? "bg-white" : "bg-white"
-        }`}
+        className={`border-b border-slate-200/80 hover:bg-sky-50/50 transition-colors cursor-pointer ${rowBorderAccent}`}
       >
         {/* Canal & Loja */}
         <td className="px-3 py-2.5 align-top whitespace-nowrap">
@@ -380,6 +396,51 @@ export function ListingsAndSimulatorTab({
               <div className="text-[10px] text-slate-500 font-mono">
                 Rec. Líq: {calc.netRevenueFormatted}
               </div>
+              {tAlert?.targetMarginPctPoints !== null &&
+                tAlert?.targetMarginPctPoints !== undefined && (
+                  <div className="pt-0.5 flex justify-end">
+                    {tAlert.status === "below_target" ? (
+                      <span
+                        title={`Margem atual abaixo da meta definida de ${formatPctPtBr(
+                          tAlert.targetMarginPctPoints
+                        )}.`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-rose-300 bg-rose-100 text-rose-800 text-[9px] font-extrabold"
+                      >
+                        <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                        Meta {formatPctPtBr(tAlert.targetMarginPctPoints)} (
+                        {tAlert.diffPctPoints
+                          ? `${Number(tAlert.diffPctPoints).toFixed(1).replace(".", ",")} p.p.`
+                          : "Abaixo"}
+                        )
+                      </span>
+                    ) : tAlert.status === "above_target" ? (
+                      <span
+                        title={`Margem muito acima da meta (${formatPctPtBr(
+                          tAlert.targetMarginPctPoints
+                        )} + ${formatPctPtBr(
+                          tAlert.targetMarginHighDeltaPct
+                        )}) — verifique se saiu de campanha promocional ou se o custo caiu.`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-300 bg-amber-100 text-amber-900 text-[9px] font-extrabold"
+                      >
+                        <AlertCircle className="w-2.5 h-2.5 shrink-0" />
+                        Acima da meta {formatPctPtBr(tAlert.targetMarginPctPoints)} (+
+                        {tAlert.diffPctPoints
+                          ? Number(tAlert.diffPctPoints).toFixed(1).replace(".", ",")
+                          : ""}
+                        )
+                      </span>
+                    ) : (
+                      <span
+                        title={`Dentro da meta definida (${formatPctPtBr(
+                          tAlert.targetMarginPctPoints
+                        )} até +${formatPctPtBr(tAlert.targetMarginHighDeltaPct)}).`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-800 text-[9px] font-bold"
+                      >
+                        Meta {formatPctPtBr(tAlert.targetMarginPctPoints)} OK
+                      </span>
+                    )}
+                  </div>
+                )}
             </div>
           )}
         </td>
@@ -426,15 +487,38 @@ export function ListingsAndSimulatorTab({
       {/* Barra de Filtros e Agrupamento */}
       <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2 flex-1">
+          {/* Filtro rápido somente por SKU do anúncio */}
+          <div className="relative w-44 shrink-0">
+            <Tag className="w-3.5 h-3.5 text-sky-600 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={skuQuery}
+              onChange={(e) => onChangeSkuQuery(e.target.value)}
+              placeholder="Somente SKU..."
+              aria-label="Filtrar somente por SKU do anúncio"
+              className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-sky-300 bg-sky-50/50 focus:bg-white text-xs font-mono font-semibold text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+            />
+            {skuQuery && (
+              <button
+                type="button"
+                onClick={() => onChangeSkuQuery("")}
+                aria-label="Limpar filtro de SKU"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
           {/* Busca textual */}
-          <div className="relative min-w-[230px] flex-1 max-w-sm">
+          <div className="relative min-w-[200px] flex-1 max-w-xs">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => onChangeSearch(e.target.value)}
-              placeholder="Buscar por SKU, MLB, ID Shopee ou título..."
-              aria-label="Buscar anúncios por SKU, ID ou título"
+              placeholder="Buscar por título, MLB ou ID..."
+              aria-label="Buscar anúncios por título, MLB ou ID"
               className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
             />
           </div>
@@ -468,6 +552,29 @@ export function ListingsAndSimulatorTab({
             <option value="red">Vermelho — Margem Baixa</option>
             <option value="loss">Prejuízo / Receita Negativa</option>
             <option value="pending">Pendentes de Custo / IPI</option>
+          </select>
+
+          {/* Alerta de Meta por Anúncio */}
+          <select
+            value={marginAlertFilter}
+            onChange={(e) =>
+              onChangeMarginAlert(
+                e.target.value as "all" | "below_target" | "above_target" | "any_alert"
+              )
+            }
+            aria-label="Filtrar por alerta de meta de margem definida"
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
+              marginAlertFilter === "below_target"
+                ? "border-rose-400 bg-rose-50 text-rose-900"
+                : marginAlertFilter === "above_target"
+                ? "border-amber-400 bg-amber-50 text-amber-900"
+                : "border-slate-300 bg-white text-slate-800"
+            }`}
+          >
+            <option value="all">Metas (Todos)</option>
+            <option value="below_target">Abaixo da Meta (Vermelho)</option>
+            <option value="above_target">Muito Acima da Meta</option>
+            <option value="any_alert">Qualquer Alerta de Meta</option>
           </select>
 
           {/* Perfil Fiscal */}

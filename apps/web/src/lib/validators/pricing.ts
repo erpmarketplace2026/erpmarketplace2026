@@ -78,8 +78,13 @@ export const listPricingListingsQuerySchema = z.object({
   store: z.string().max(120).optional().default("all"),
   platform: z.enum(["all", "mercadolivre", "shopee"]).optional().default("all"),
   q: z.string().max(120).optional().default(""),
+  sku: z.string().max(80).optional().default(""),
   semaphore: z
     .enum(["all", "green", "yellow", "red", "loss", "pending"])
+    .optional()
+    .default("all"),
+  marginAlert: z
+    .enum(["all", "below_target", "above_target", "any_alert"])
     .optional()
     .default("all"),
   onlyPending: z
@@ -140,6 +145,7 @@ export const runSimulationBodySchema = z
       freeShipping: z.boolean().nullable().optional(),
       lastSyncedAt: z.string().nullable().optional(),
     }),
+    useExactMarketplaceInputs: z.boolean().optional().default(false),
     saveSnapshot: z.boolean().optional().default(false),
     persistSelectedProfileOnListing: z.boolean().optional().default(false),
     notes: z.string().max(500, "Observação excede 500 caracteres.").nullable().optional(),
@@ -160,6 +166,42 @@ export const runSimulationBodySchema = z
       });
     }
   });
+
+export const saveListingTargetMarginBodySchema = z.object({
+  canonicalListingKey: z
+    .string()
+    .min(5, "Identidade canônica do anúncio inválida.")
+    .max(255),
+  platform: z.enum(["mercadolivre", "shopee"]),
+  sellerId: z.string().min(1).max(80),
+  externalItemId: z.string().min(1).max(120),
+  externalVariationId: z.string().min(1).max(120).optional().default("root"),
+  targetMarginPctPoints: z
+    .union([z.string(), z.number(), z.null()])
+    .optional()
+    .transform((v) => {
+      if (v === null || v === undefined) return null;
+      const s = String(v).trim().replace(",", ".");
+      if (s === "") return null;
+      const n = Number(s);
+      if (!Number.isFinite(n) || n < 0 || n >= 100) {
+        throw new Error("Meta de margem deve estar entre 0% e 99,99%.");
+      }
+      return n.toFixed(2);
+    }),
+  targetMarginHighDeltaPct: z
+    .union([z.string(), z.number()])
+    .optional()
+    .default("5.00")
+    .transform((v) => {
+      const s = String(v).trim().replace(",", ".");
+      const n = Number(s);
+      if (!Number.isFinite(n) || n < 0.5 || n > 100) {
+        throw new Error("Tolerância de margem alta deve estar entre 0,5% e 100%.");
+      }
+      return n.toFixed(2);
+    }),
+});
 
 export const profileParametersSchema = z.object({
   pisCofinsEntrada: ratio0To1Schema,

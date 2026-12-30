@@ -73,6 +73,8 @@ export function PrecificacaoWorkspace({
     loss: 0,
     pending: 0,
     variationPendingCount: 0,
+    belowTargetCount: 0,
+    aboveTargetCount: 0,
   });
 
   // Filtros server-side da listagem
@@ -82,8 +84,13 @@ export function PrecificacaoWorkspace({
   const [semaphoreFilter, setSemaphoreFilter] = useState<"all" | SemaphoreColor>(
     "all"
   );
+  const [marginAlertFilter, setMarginAlertFilter] = useState<
+    "all" | "below_target" | "above_target" | "any_alert"
+  >("all");
   const [onlyPending, setOnlyPending] = useState<boolean>(false);
   const [profileFilter, setProfileFilter] = useState<string>("");
+  const [skuFilterInput, setSkuFilterInput] = useState<string>("");
+  const [debouncedSku, setDebouncedSku] = useState<string>("");
   const [searchInput, setSearchInput] = useState<string>("");
   const [debouncedQuery, setDebouncedQuery] = useState<string>("");
 
@@ -101,6 +108,13 @@ export function PrecificacaoWorkspace({
     }, 280);
     return () => clearTimeout(timer);
   }, [searchInput]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSku(skuFilterInput.trim());
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [skuFilterInput]);
 
   const loadMetadata = useCallback(async () => {
     try {
@@ -128,14 +142,20 @@ export function PrecificacaoWorkspace({
           store: selectedStore,
           platform: platformFilter,
           q: debouncedQuery,
+          sku: debouncedSku,
           semaphore: semaphoreFilter,
+          marginAlert: marginAlertFilter,
           onlyPending,
           profileId: profileFilter || undefined,
         });
 
         setListings(data.items ?? []);
         setPagination(data.pagination);
-        setSummary(data.summary);
+        setSummary({
+          ...data.summary,
+          belowTargetCount: data.summary.belowTargetCount ?? 0,
+          aboveTargetCount: data.summary.aboveTargetCount ?? 0,
+        });
         setStores(
           (data.accounts ?? []).map((a) => ({
             id: a.id,
@@ -171,7 +191,9 @@ export function PrecificacaoWorkspace({
       selectedStore,
       platformFilter,
       debouncedQuery,
+      debouncedSku,
       semaphoreFilter,
+      marginAlertFilter,
       onlyPending,
       profileFilter,
     ]
@@ -188,7 +210,9 @@ export function PrecificacaoWorkspace({
     selectedStore,
     platformFilter,
     debouncedQuery,
+    debouncedSku,
     semaphoreFilter,
+    marginAlertFilter,
     onlyPending,
     profileFilter,
   ]);
@@ -328,6 +352,84 @@ export function PrecificacaoWorkspace({
             </div>
           }
         />
+
+        {/* Banner de Alerta de Meta por Anúncio (Abaixo da Meta = Vermelho | Muito Acima = Âmbar) */}
+        {(summary.belowTargetCount > 0 || summary.aboveTargetCount > 0) && (
+          <div
+            className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-2xs ${
+              summary.belowTargetCount > 0
+                ? "bg-rose-50 border-rose-400 text-rose-950"
+                : "bg-amber-50 border-amber-300 text-amber-950"
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <BellRing
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  summary.belowTargetCount > 0 ? "text-rose-600" : "text-amber-600"
+                }`}
+              />
+              <div className="space-y-0.5">
+                <strong className="font-bold">
+                  Alerta de Meta Definida por Anúncio:
+                </strong>{" "}
+                {summary.belowTargetCount > 0 && (
+                  <span>
+                    <strong>{summary.belowTargetCount}</strong> anúncio(s) caíram{" "}
+                    <strong className="text-rose-700">ABAIXO da margem-alvo</strong>
+                  </span>
+                )}
+                {summary.belowTargetCount > 0 && summary.aboveTargetCount > 0 && " • "}
+                {summary.aboveTargetCount > 0 && (
+                  <span>
+                    <strong>{summary.aboveTargetCount}</strong> anúncio(s) estão{" "}
+                    <strong className="text-amber-800">MUITO ACIMA da meta</strong>{" "}
+                    (verifique se saiu de campanha ou se o custo caiu)
+                  </span>
+                )}
+                .
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {summary.belowTargetCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("listings");
+                    setOnlyPending(false);
+                    setSemaphoreFilter("all");
+                    setMarginAlertFilter("below_target");
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold"
+                >
+                  Ver Abaixo da Meta ({summary.belowTargetCount})
+                </button>
+              )}
+              {summary.aboveTargetCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("listings");
+                    setOnlyPending(false);
+                    setSemaphoreFilter("all");
+                    setMarginAlertFilter("above_target");
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold"
+                >
+                  Ver Muito Acima ({summary.aboveTargetCount})
+                </button>
+              )}
+              {marginAlertFilter !== "all" && (
+                <button
+                  type="button"
+                  onClick={() => setMarginAlertFilter("all")}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold"
+                >
+                  Limpar Filtro
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Banner de Alerta Imediato: Prejuízo ou Margem Crítica (Vermelho) */}
         {(summary.loss > 0 || summary.red > 0) && (
@@ -543,13 +645,17 @@ export function PrecificacaoWorkspace({
             staleThresholdHours={initialSettings.stale_sync_threshold_hours}
             platformFilter={platformFilter}
             semaphoreFilter={semaphoreFilter}
+            marginAlertFilter={marginAlertFilter}
             onlyPending={onlyPending}
             profileFilter={profileFilter}
+            skuQuery={skuFilterInput}
             searchQuery={searchInput}
             onChangePlatform={setPlatformFilter}
             onChangeSemaphore={setSemaphoreFilter}
+            onChangeMarginAlert={setMarginAlertFilter}
             onChangeOnlyPending={setOnlyPending}
             onChangeProfileFilter={setProfileFilter}
+            onChangeSkuQuery={setSkuFilterInput}
             onChangeSearch={setSearchInput}
             onChangePage={(p) => loadListings(p, pagination.pageSize)}
             onChangePageSize={(sz) => loadListings(1, sz)}

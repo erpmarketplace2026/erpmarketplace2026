@@ -17,6 +17,7 @@ import {
   Plus,
   Save,
   ShieldCheck,
+  Target,
   Trash2,
   X,
 } from "lucide-react";
@@ -34,6 +35,7 @@ import {
   apiGetSavedSimulations,
   apiRunPricingSimulation,
   apiSaveListingProducts,
+  apiSaveListingTargetMargin,
   apiSaveSkuCost,
   computeCommissionAmountFromPct,
   computeCommissionPctFromAmount,
@@ -97,6 +99,9 @@ export function ListingSimulationDrawer({
 
   const [simulating, setSimulating] = useState<boolean>(false);
   const [savingCost, setSavingCost] = useState<boolean>(false);
+  const [alertTargetMarginInput, setAlertTargetMarginInput] = useState<string>("");
+  const [alertHighDeltaInput, setAlertHighDeltaInput] = useState<string>("5");
+  const [savingTargetMargin, setSavingTargetMargin] = useState<boolean>(false);
   const [quotingMl, setQuotingMl] = useState<boolean>(false);
   const [mlQuoteBanner, setMlQuoteBanner] = useState<string | null>(null);
   const [simError, setSimError] = useState<string | null>(null);
@@ -325,6 +330,16 @@ export function ListingSimulationDrawer({
     setShippingInput(String(listing.marketplaceInputs.sellerShippingRs ?? "0.00"));
     setShippingOrigin(listing.marketplaceInputs.shippingOrigin ?? "api_ml");
     setRebateInput(String(listing.marketplaceInputs.marketplaceRebateRs ?? "0.00"));
+    setAlertTargetMarginInput(
+      listing.targetMarginAlert?.targetMarginPctPoints
+        ? String(Number(listing.targetMarginAlert.targetMarginPctPoints))
+        : ""
+    );
+    setAlertHighDeltaInput(
+      listing.targetMarginAlert?.targetMarginHighDeltaPct
+        ? String(Number(listing.targetMarginAlert.targetMarginHighDeltaPct))
+        : "5"
+    );
 
     setNotesInput("");
     setMlQuoteBanner(null);
@@ -610,79 +625,132 @@ export function ListingSimulationDrawer({
           freeShipping: listing.marketplaceInputs.freeShipping ?? false,
           lastSyncedAt: listing.lastSyncedAt,
         },
+        useExactMarketplaceInputs: mode === "margin_to_price",
         saveSnapshot: false,
         persistSelectedProfileOnListing: false,
         notes: notesInput.trim() || null,
       });
 
-      // No sentido Margem -> Preço em anúncio ML, valida automaticamente na API oficial o frete e a comissão na faixa do preço sugerido!
+      // No sentido Margem -> Preço em anúncio ML, converge iterativamente (até 3 passos)
+      // com a cotação oficial da API do ML na faixa exata do preço sugerido — sem sobrescrever
+      // por tabela estática local e preservando override manual de frete se o usuário digitou.
+      const userPinnedManualShipping =
+        currentShipOrigin === "manual" || currentShipOrigin === "simulation_override";
+
       if (
         listing.platform === "mercadolivre" &&
         res.mode === "margin_to_price" &&
         res.result.status === "ok" &&
         "suggestedPriceRs" in res.result
       ) {
-        const suggestedPrice = res.result.suggestedPriceRs;
-        const quoteAtSuggested = await fetchAndApplyMlLiveQuote(
-          listing,
-          suggestedPrice,
-          { silentError: true, autoRecalculate: false }
-        );
+        const initialShippingBeforeLoop = Number(
+          String(currentShipping || "0").replace(",", ".")
+        ).toFixed(2);
+        let finalShippingChangedNotice: string | null = null;
 
-        if (quoteAtSuggested) {
-          const feeOrShipChanged =
-            quoteAtSuggested.sellerShippingRs !== Number(currentShipping.replace(",", ".")).toFixed(2) ||
-            quoteAtSuggested.commissionPctPoints !== Number(currentCommPct.replace(",", ".")).toFixed(2) ||
-            quoteAtSuggested.fixedFeeRs !== Number(currentFixedFee.replace(",", ".")).toFixed(2);
-
-          currentCommPct = quoteAtSuggested.commissionPctPoints;
-          currentCommOrigin = quoteAtSuggested.origin;
-          currentFixedFee = quoteAtSuggested.fixedFeeRs;
-          currentFixedOrigin = quoteAtSuggested.origin;
-          currentShipping = quoteAtSuggested.sellerShippingRs;
-          currentShipOrigin = quoteAtSuggested.origin;
-
-          if (feeOrShipChanged) {
-            res = await apiRunPricingSimulation({
-              canonicalListingKey: listing.canonicalListingKey,
-              platform: listing.platform,
-              sellerId: listing.sellerId,
-              externalItemId: listing.externalItemId,
-              externalVariationId: listing.externalVariationId,
-              internalProductId: listing.internalProductId,
-              profileId: selectedProfileId,
-              mode,
-              targetMarginPctPoints: targetMarginInput,
-              psychologicalRounding: roundingMode,
-              currentListingPriceRs: listing.selectedPriceRs,
-              costRs: costInput,
-              costOrigin,
-              ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
-              ipiOrigin,
-              marketplace: {
-                commissionPctPoints: currentCommPct,
-                commissionOrigin: currentCommOrigin,
-                fixedFeeRs: currentFixedFee,
-                fixedFeeOrigin: currentFixedOrigin,
-                sellerShippingRs: currentShipping,
-                shippingOrigin: currentShipOrigin,
-                marketplaceRebateRs: rebateInput || "0",
-                rebateOrigin: "manual",
-                listingType: listing.marketplaceInputs.listingType ?? "any",
-                freeShipping: listing.marketplaceInputs.freeShipping ?? false,
-                lastSyncedAt: listing.lastSyncedAt,
-              },
-              saveSnapshot: false,
-              persistSelectedProfileOnListing: false,
-              notes: notesInput.trim() || null,
-            });
-
-            if (res.result.status === "ok" && "suggestedPriceRs" in res.result) {
-              setCommissionRsInput(
-                computeCommissionAmountFromPct(res.result.suggestedPriceRs, currentCommPct)
-              );
-            }
+        for (let pass = 0; pass < 3; pass++) {
+          if (res.result.status !== "ok" || !("suggestedPriceRs" in res.result)) {
+            break;
           }
+          const suggestedPrice = res.result.suggestedPriceRs;
+          const quoteAtSuggested = await fetchAndApplyMlLiveQuote(
+            listing,
+            suggestedPrice,
+            { silentError: true, autoRecalculate: false }
+          );
+          if (!quoteAtSuggested) break;
+
+          const nextCommPct = quoteAtSuggested.commissionPctPoints;
+          const nextFixedFee = quoteAtSuggested.fixedFeeRs;
+          const nextShipping = userPinnedManualShipping
+            ? Number(String(currentShipping || "0").replace(",", ".")).toFixed(2)
+            : quoteAtSuggested.sellerShippingRs;
+
+          // Se o usuário fixou frete manual, reaplica no input para não perder o valor manual
+          if (userPinnedManualShipping) {
+            setShippingInput(nextShipping);
+            setShippingOrigin(currentShipOrigin);
+          }
+
+          const prevCommNorm = Number(String(currentCommPct || "0").replace(",", ".")).toFixed(2);
+          const prevFixedNorm = Number(String(currentFixedFee || "0").replace(",", ".")).toFixed(2);
+          const prevShipNorm = Number(String(currentShipping || "0").replace(",", ".")).toFixed(2);
+
+          const feeOrShipChanged =
+            nextShipping !== prevShipNorm ||
+            nextCommPct !== prevCommNorm ||
+            nextFixedFee !== prevFixedNorm;
+
+          currentCommPct = nextCommPct;
+          currentCommOrigin = quoteAtSuggested.origin;
+          currentFixedFee = nextFixedFee;
+          currentFixedOrigin = quoteAtSuggested.origin;
+          if (!userPinnedManualShipping) {
+            currentShipping = nextShipping;
+            currentShipOrigin = quoteAtSuggested.origin;
+          }
+
+          if (!feeOrShipChanged) {
+            setCommissionRsInput(
+              computeCommissionAmountFromPct(suggestedPrice, currentCommPct)
+            );
+            break;
+          }
+
+          if (!userPinnedManualShipping && nextShipping !== initialShippingBeforeLoop) {
+            finalShippingChangedNotice = `Na faixa do preço sugerido (${formatCurrencyPtBr(
+              suggestedPrice
+            )}), a API do Mercado Livre ajustou o frete vendedor de ${formatCurrencyPtBr(
+              initialShippingBeforeLoop
+            )} → ${formatCurrencyPtBr(
+              nextShipping
+            )}. Cálculo refeito automaticamente com a tarifa oficial dessa faixa.`;
+          }
+
+          res = await apiRunPricingSimulation({
+            canonicalListingKey: listing.canonicalListingKey,
+            platform: listing.platform,
+            sellerId: listing.sellerId,
+            externalItemId: listing.externalItemId,
+            externalVariationId: listing.externalVariationId,
+            internalProductId: listing.internalProductId,
+            profileId: selectedProfileId,
+            mode,
+            targetMarginPctPoints: targetMarginInput,
+            psychologicalRounding: roundingMode,
+            currentListingPriceRs: suggestedPrice,
+            costRs: costInput,
+            costOrigin,
+            ipiPctPoints: ipiInput === "" ? "0" : ipiInput,
+            ipiOrigin,
+            marketplace: {
+              commissionPctPoints: currentCommPct,
+              commissionOrigin: currentCommOrigin,
+              fixedFeeRs: currentFixedFee,
+              fixedFeeOrigin: currentFixedOrigin,
+              sellerShippingRs: currentShipping,
+              shippingOrigin: currentShipOrigin,
+              marketplaceRebateRs: rebateInput || "0",
+              rebateOrigin: "manual",
+              listingType: listing.marketplaceInputs.listingType ?? "any",
+              freeShipping: listing.marketplaceInputs.freeShipping ?? false,
+              lastSyncedAt: listing.lastSyncedAt,
+            },
+            useExactMarketplaceInputs: true,
+            saveSnapshot: false,
+            persistSelectedProfileOnListing: false,
+            notes: notesInput.trim() || null,
+          });
+
+          if (res.result.status === "ok" && "suggestedPriceRs" in res.result) {
+            setCommissionRsInput(
+              computeCommissionAmountFromPct(res.result.suggestedPriceRs, currentCommPct)
+            );
+          }
+        }
+
+        if (finalShippingChangedNotice) {
+          setMlQuoteBanner(finalShippingChangedNotice);
         }
       }
 
@@ -718,6 +786,7 @@ export function ListingSimulationDrawer({
             freeShipping: listing.marketplaceInputs.freeShipping ?? false,
             lastSyncedAt: listing.lastSyncedAt,
           },
+          useExactMarketplaceInputs: mode === "margin_to_price",
           saveSnapshot: true,
           persistSelectedProfileOnListing: persistProfileOnSave,
           notes: notesInput.trim() || null,
@@ -738,6 +807,43 @@ export function ListingSimulationDrawer({
       );
     } finally {
       setSimulating(false);
+    }
+  };
+
+  const handleSaveTargetMarginRule = async (removeRule = false) => {
+    setSimError(null);
+    setFeedbackMsg(null);
+    if (!removeRule && !alertTargetMarginInput.trim()) {
+      setSimError("Informe a meta de margem (%) antes de salvar (ex.: 30).");
+      return;
+    }
+
+    setSavingTargetMargin(true);
+    try {
+      const res = await apiSaveListingTargetMargin({
+        canonicalListingKey: listing.canonicalListingKey,
+        platform: listing.platform,
+        sellerId: listing.sellerId,
+        externalItemId: listing.externalItemId,
+        externalVariationId: listing.externalVariationId,
+        targetMarginPctPoints: removeRule ? null : alertTargetMarginInput.trim(),
+        targetMarginHighDeltaPct: alertHighDeltaInput.trim() || "5",
+      });
+      if (removeRule) {
+        setAlertTargetMarginInput("");
+      } else if (res.targetMarginPctPoints !== null) {
+        setAlertTargetMarginInput(String(Number(res.targetMarginPctPoints)));
+      }
+      setFeedbackMsg(res.message);
+      onSavedDataChanged();
+    } catch (err) {
+      setSimError(
+        err instanceof Error
+          ? err.message
+          : "Erro ao salvar meta de margem deste anúncio."
+      );
+    } finally {
+      setSavingTargetMargin(false);
     }
   };
 
@@ -905,6 +1011,120 @@ export function ListingSimulationDrawer({
               <span className="font-semibold">{simError}</span>
             </div>
           )}
+
+          {/* Meta de Margem & Alertas Automáticos (Baixo = Vermelho | Muito Alto = Campanha/Custo) */}
+          <div
+            className={`rounded-xl border p-3.5 shadow-2xs space-y-2.5 ${
+              listing.targetMarginAlert?.status === "below_target"
+                ? "bg-rose-50/70 border-rose-300"
+                : listing.targetMarginAlert?.status === "above_target"
+                ? "bg-amber-50/70 border-amber-300"
+                : "bg-white border-slate-200"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Target
+                  className={`w-4 h-4 shrink-0 ${
+                    listing.targetMarginAlert?.status === "below_target"
+                      ? "text-rose-600"
+                      : listing.targetMarginAlert?.status === "above_target"
+                      ? "text-amber-600"
+                      : "text-sky-600"
+                  }`}
+                />
+                <div>
+                  <h3 className="text-xs font-extrabold text-slate-900">
+                    Meta de Margem deste Anúncio (Alertas Automáticos)
+                  </h3>
+                  <p className="text-[11px] text-slate-600">
+                    Avisa em <strong className="text-rose-700">vermelho</strong> se cair abaixo da meta e em{" "}
+                    <strong className="text-amber-800">âmbar</strong> se subir muito acima (saída de campanha ou queda de custo).
+                  </p>
+                </div>
+              </div>
+
+              {listing.targetMarginAlert?.status === "below_target" && (
+                <span className="px-2 py-0.5 rounded-full bg-rose-100 border border-rose-300 text-rose-800 text-[10px] font-extrabold">
+                  Abaixo da meta ({formatPctPtBr(listing.targetMarginAlert.targetMarginPctPoints)})
+                </span>
+              )}
+              {listing.targetMarginAlert?.status === "above_target" && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold">
+                  Muito acima da meta (+{listing.targetMarginAlert.diffPctPoints?.replace(".", ",")} p.p.)
+                </span>
+              )}
+              {listing.targetMarginAlert?.status === "on_target" && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-extrabold">
+                  Dentro da meta ({formatPctPtBr(listing.targetMarginAlert.targetMarginPctPoints)})
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-end gap-2.5">
+              <div className="w-36">
+                <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-600 mb-1">
+                  Meta de Margem (%)
+                </label>
+                <input
+                  type="text"
+                  value={alertTargetMarginInput}
+                  onChange={(e) => setAlertTargetMarginInput(e.target.value)}
+                  disabled={!permissions.canSaveSimulation || savingTargetMargin}
+                  placeholder="Ex: 30"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600 disabled:bg-slate-100"
+                />
+              </div>
+
+              <div className="w-44">
+                <label
+                  className="block text-[10px] font-bold uppercase tracking-wide text-slate-600 mb-1"
+                  title="Exemplo: Meta 30% com tolerância +5 p.p. dispara alerta de margem muito alta se atingir 35% ou mais."
+                >
+                  Alerta Alta acima de (+ p.p.)
+                </label>
+                <input
+                  type="text"
+                  value={alertHighDeltaInput}
+                  onChange={(e) => setAlertHighDeltaInput(e.target.value)}
+                  disabled={!permissions.canSaveSimulation || savingTargetMargin}
+                  placeholder="5"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600 disabled:bg-slate-100"
+                />
+              </div>
+
+              {permissions.canSaveSimulation && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingTargetMargin}
+                    onClick={() => void handleSaveTargetMarginRule(false)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-50 transition-colors"
+                  >
+                    {savingTargetMargin ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    <span>Salvar Meta</span>
+                  </button>
+
+                  {listing.targetMarginAlert?.targetMarginPctPoints !== null &&
+                    listing.targetMarginAlert?.targetMarginPctPoints !== undefined && (
+                      <button
+                        type="button"
+                        disabled={savingTargetMargin}
+                        onClick={() => void handleSaveTargetMarginRule(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 text-slate-700 text-xs font-semibold disabled:opacity-50 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remover</span>
+                      </button>
+                    )}
+                </div>
+              )}
+            </div>
+          </div>
 
           {listing.hasProtheusDivergence && permissions.canDraft && (
             <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">

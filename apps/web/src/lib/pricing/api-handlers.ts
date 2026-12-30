@@ -12,6 +12,7 @@ import {
   previewFormulaBodySchema,
   runSimulationBodySchema,
   saveFormulaDraftBodySchema,
+  saveListingTargetMarginBodySchema,
   saveProfileDraftBodySchema,
   saveSkuCostBodySchema,
   updatePricingFeatureFlagSchema,
@@ -41,6 +42,7 @@ import {
   publishOrManageProfile,
   runAndOptionallySaveSimulation,
   saveFormulaDraftVersion,
+  saveListingTargetMargin,
   saveProfileDraftVersion,
   saveSkuOrListingManualCost,
 } from "./pricing-repository";
@@ -198,7 +200,9 @@ export async function handleGetPricingListings(
       store: sp.get("store") ?? undefined,
       platform: sp.get("platform") ?? undefined,
       q: sp.get("q") ?? undefined,
+      sku: sp.get("sku") ?? undefined,
       semaphore: sp.get("semaphore") ?? undefined,
+      marginAlert: sp.get("marginAlert") ?? undefined,
       onlyPending: sp.get("onlyPending") ?? undefined,
       profileId: sp.get("profileId") || undefined,
     });
@@ -251,6 +255,46 @@ export async function handlePostPricingSimulation(
     return NextResponse.json({
       success: true,
       ...simResult,
+    });
+  } catch (err) {
+    return handlePricingRouteError(err);
+  }
+}
+
+export async function handlePostListingTargetMargin(
+  req: NextRequest,
+  deps?: PricingHandlerDeps
+): Promise<NextResponse> {
+  try {
+    const { db, auth } = await resolveDeps(deps);
+    const { tenant } = await requirePricingAccess({
+      db,
+      auth,
+      action: "save_simulation",
+    });
+
+    const rawBody = await req.json().catch(() => ({}));
+    const parsed = saveListingTargetMarginBodySchema.parse(rawBody);
+
+    const saved = await saveListingTargetMargin({
+      db,
+      tenant,
+      canonicalListingKey: parsed.canonicalListingKey,
+      platform: parsed.platform,
+      sellerId: parsed.sellerId,
+      externalItemId: parsed.externalItemId,
+      externalVariationId: parsed.externalVariationId,
+      targetMarginPctPoints: parsed.targetMarginPctPoints ?? null,
+      targetMarginHighDeltaPct: parsed.targetMarginHighDeltaPct,
+    });
+
+    return NextResponse.json({
+      success: true,
+      ...saved,
+      message:
+        saved.targetMarginPctPoints !== null
+          ? `Meta de margem (${saved.targetMarginPctPoints.replace(".", ",")}%) salva para este anúncio!`
+          : "Meta de margem removida deste anúncio.",
     });
   } catch (err) {
     return handlePricingRouteError(err);
